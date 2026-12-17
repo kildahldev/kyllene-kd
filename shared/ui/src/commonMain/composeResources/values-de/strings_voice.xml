@@ -47,6 +47,7 @@
     <string name="voice_error_live_no_answer">GPT-Live hat keine Antwort geschickt.</string>
     <string name="voice_error_live_ended">Der Live-Anruf ist beendet.</string>
     <string name="voice_error_live_ended_because">Der Live-Anruf ist beendet: %1$s</string>
+    <string name="voice_error_live_time_limit">Der Live-Anruf hat seine Zeitgrenze erreicht.</string>
     <string name="voice_error_live_dropped">Der Live-Anruf ist abgebrochen.</string>
     <string name="voice_said_unreachable">Entschuldige, ich konnte Hermes für diese Anfrage nicht erreichen.</string>
     <string name="watch_call_target_changed">Das Standard-Anrufziel hat sich geändert. Tippe erneut auf Anrufen.</string>

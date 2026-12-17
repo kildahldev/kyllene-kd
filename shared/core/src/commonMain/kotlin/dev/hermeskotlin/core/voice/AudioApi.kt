@@ -64,12 +64,11 @@ data class VoiceLiveStatus(
     val live: Boolean get() = engine == LiveEngines.GPT_LIVE
 
     /** The live engine the call runs on, when one Herald knows is picked and can start; null for the chained chat. */
-    val engine: String? get() = mode.takeIf { it in KNOWN_ENGINES && (engines[it]?.available ?: available) }
-
-    private companion object {
-        val KNOWN_ENGINES = setOf(LiveEngines.GPT_LIVE, LiveEngines.ELEVENLABS_LIVE)
-    }
+    val engine: String? get() = mode.takeIf { it in KNOWN_LIVE_ENGINES && (engines[it]?.available ?: available) }
 }
+
+/** The live engines Herald can run a call on. */
+private val KNOWN_LIVE_ENGINES = setOf(LiveEngines.GPT_LIVE, LiveEngines.ELEVENLABS_LIVE)
 
 /** One engine's readiness on the gateway, never its key. */
 @Serializable

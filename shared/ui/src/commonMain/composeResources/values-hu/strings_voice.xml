@@ -47,6 +47,7 @@
     <string name="voice_error_live_no_answer">A GPT-Live nem küldött választ.</string>
     <string name="voice_error_live_ended">Az élő hívás véget ért.</string>
     <string name="voice_error_live_ended_because">Az élő hívás véget ért: %1$s</string>
+    <string name="voice_error_live_time_limit">Az élő hívás elérte az időkorlátját.</string>
     <string name="voice_error_live_dropped">Az élő hívás megszakadt.</string>
     <string name="voice_said_unreachable">Sajnálom, nem értem el a Hermest ezzel a kéréssel.</string>
     <string name="voice_said_questions_in_chat">A Hermesnek néhány kérdése van hozzád. A csevegésben várnak.</string>

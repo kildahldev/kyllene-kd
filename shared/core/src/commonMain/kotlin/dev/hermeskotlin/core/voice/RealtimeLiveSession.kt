@@ -1,5 +1,6 @@
 package dev.hermeskotlin.core.voice
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -118,8 +119,9 @@ class RealtimeLiveSession(
     private val cut = LinkedHashSet<String>()
 
     /** Not how this call connects: see [open]. */
-    override suspend fun connect(answer: suspend (offerSdp: String) -> String) =
+    override suspend fun connect(answer: suspend (offerSdp: String) -> String) {
         throw UnsupportedOperationException("An ElevenLabs call opens with a grant, not an SDP offer.")
+    }
 
     /**
      * Connects with [grant], sends its `session.update`, and once the session is in force, has the voice say the
@@ -127,19 +129,29 @@ class RealtimeLiveSession(
      */
     suspend fun open(grant: RealtimeGrant, greet: Boolean = true) {
         greeting = if (greet) grant.greeting else ""
-        scope.launch { for (action in inbox) action() }
+        scope.launch {
+            for (action in inbox) {
+                // One event that can't be handled mustn't end the call.
+                try {
+                    action()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+        }
         call.connect(grant.url, grant.protocols, ::onMicFrame)
         sendWire(grant.sessionUpdate.toString())
         inbox.trySend { flushPendingFrames() }
         scope.launch {
-            for (raw in call.events) inbox.send { handle(raw) }
-            inbox.send { finish(realtimeCloseReason(call.closeCode() ?: 1006, now(), sessionLimitMs)) }
+            for (raw in call.events) inbox.trySend { handle(raw) }
+            inbox.trySend { finish(realtimeCloseReason(call.closeCode() ?: 1006, now(), sessionLimitMs)) }
         }
         scope.launch {
             // A muted or quiet call sends nothing; the server closes a socket idle for a minute (Desktop's keep-alive).
             while (isActive) {
                 delay(KEEP_ALIVE_CHECK_MS)
-                inbox.send { if (now() - lastSentAt >= KEEP_ALIVE_MS) sendWire(RealtimeCommands.append("")) }
+                inbox.trySend { if (now() - lastSentAt >= KEEP_ALIVE_MS) sendWire(RealtimeCommands.append("")) }
             }
         }
     }
@@ -163,11 +175,11 @@ class RealtimeLiveSession(
     override fun close() {
         if (finished) return
         finished = true
+        scope.cancel()
         turns.dispose()
         outgoing.close()
         inbox.close()
         call.close()
-        scope.cancel()
     }
 
     // GPT-Live's commands, on this wire.
@@ -356,7 +368,7 @@ class RealtimeLiveSession(
     private fun schedule(delayMs: Long, action: () -> Unit): () -> Unit {
         val job = scope.launch {
             delay(delayMs)
-            inbox.send(action)
+            inbox.trySend(action)
         }
         return { job.cancel() }
     }

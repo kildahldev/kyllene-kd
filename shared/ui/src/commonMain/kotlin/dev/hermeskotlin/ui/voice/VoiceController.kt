@@ -20,6 +20,8 @@ import dev.hermeskotlin.core.voice.DeviceDictation
 import dev.hermeskotlin.core.voice.DeviceDictationUnavailable
 import dev.hermeskotlin.core.voice.LiveAudioOutput
 import dev.hermeskotlin.core.voice.LiveCalls
+import dev.hermeskotlin.core.voice.LiveEngines
+import dev.hermeskotlin.core.voice.RealtimeLiveSession
 import dev.hermeskotlin.core.voice.ReadAloudVoices
 import dev.hermeskotlin.core.voice.InMemoryReadAloudVoices
 import dev.hermeskotlin.core.voice.ReadAloudControls
@@ -395,27 +397,70 @@ class VoiceController(
     }
 
     /**
-     * Runs a GPT-Live call when the profile picked it and it can start; false to fall back to the chained chat
-     * (another mode, no OpenAI key on the gateway, an older gateway, or no WebRTC on this device).
+     * Runs a live call when the profile picked a live engine and it can start; false to fall back to the chained chat
+     * (another mode, no key for it on the gateway, an older gateway, or no way to make that call on this device).
      */
     private suspend fun startLive(session: ChatSession, gateway: GatewayUrl, profile: String?, opener: CallReason?, onConnectionResult: suspend () -> Unit): Boolean {
         val calls = liveCalls ?: return false
         val status = audio.voiceLiveStatus(gateway, profile)
-        if (status !is ApiResult.Success || !status.value.live) return false
+        if (status !is ApiResult.Success) return false
+        return when (status.value.engine) {
+            LiveEngines.GPT_LIVE -> startGptLive(calls, session, gateway, profile, opener, onConnectionResult)
+            LiveEngines.ELEVENLABS_LIVE -> startRealtimeLive(calls, session, gateway, profile, opener, onConnectionResult)
+            else -> false
+        }
+    }
+
+    private suspend fun startGptLive(
+        calls: LiveCalls,
+        session: ChatSession,
+        gateway: GatewayUrl,
+        profile: String?,
+        opener: CallReason?,
+        onConnectionResult: suspend () -> Unit,
+    ): Boolean {
         val call = calls.create() ?: return false
         _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
         val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult)
+        return runLive(conversation) {
+            call.connect { offer ->
+                when (val answer = audio.startVoiceLive(gateway, offer, conversation.history(), profile)) {
+                    is ApiResult.Success -> answer.value.ifBlank { error(getString(Res.string.voice_error_live_no_answer)) }
+                    else -> error(liveFailure(answer))
+                }
+            }
+        }
+    }
+
+    /** An ElevenLabs Realtime call: the gateway mints its token, and the voice hands work over with its tools. */
+    private suspend fun startRealtimeLive(
+        calls: LiveCalls,
+        session: ChatSession,
+        gateway: GatewayUrl,
+        profile: String?,
+        opener: CallReason?,
+        onConnectionResult: suspend () -> Unit,
+    ): Boolean {
+        val device = calls.createRealtime() ?: return false
+        // Its loop runs under this chat, and ends with the call.
+        val call = RealtimeLiveSession(device, CoroutineScope(currentCoroutineContext()))
+        _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
+        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, handOff = true)
+        return runLive(conversation) {
+            when (val grant = audio.startRealtimeLive(gateway, LiveEngines.ELEVENLABS_LIVE, conversation.history(), profile)) {
+                // A call the agent placed opens with why instead of the greeting.
+                is ApiResult.Success -> call.open(grant.value, greet = opener == null)
+                else -> error(liveFailure(grant))
+            }
+        }
+    }
+
+    /** Runs [conversation], opened by [connect], until it ends; the panel then shows what went wrong, if anything. */
+    private suspend fun runLive(conversation: LiveConversation, connect: suspend () -> Unit): Boolean {
         live = conversation
         var error: String? = null
         try {
-            error = conversation.run {
-                call.connect { offer ->
-                    when (val answer = audio.startVoiceLive(gateway, offer, conversation.history(), profile)) {
-                        is ApiResult.Success -> answer.value.ifBlank { error(getString(Res.string.voice_error_live_no_answer)) }
-                        else -> error(liveFailure(answer))
-                    }
-                }
-            }
+            error = conversation.run(connect)
         } finally {
             // A chat started again on this screen meanwhile has its own call and panel; this one leaves them be.
             if (live === conversation) live = null

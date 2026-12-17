@@ -52,6 +52,7 @@
     <string name="voice_error_live_no_answer">GPT-Live sent no answer.</string>
     <string name="voice_error_live_ended">The live call ended.</string>
     <string name="voice_error_live_ended_because">The live call ended: %1$s</string>
+    <string name="voice_error_live_time_limit">The live call reached its time limit.</string>
     <string name="voice_error_live_dropped">The live call dropped.</string>
     <string name="voice_said_unreachable">Sorry, I couldn’t reach Hermes for that request.</string>
     <string name="watch_call_target_changed">Default Call Target changed. Tap Call again.</string>

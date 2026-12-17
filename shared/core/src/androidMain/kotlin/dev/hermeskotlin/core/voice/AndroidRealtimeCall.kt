@@ -74,9 +74,13 @@ class AndroidRealtimeCall(context: Context, private val socket: RealtimeSocket) 
         if (!closed && pcm.isNotEmpty()) queue.offer(pcm)
     }
 
-    override fun flushPlayback() = synchronized(lock) {
+    override fun flushPlayback() {
+        synchronized(lock) { flushLocked() }
+    }
+
+    private fun flushLocked() {
         queue.clear()
-        val track = track ?: return@synchronized
+        val track = track ?: return
         val head = head(track)
         runCatching {
             track.pause()
@@ -117,17 +121,18 @@ class AndroidRealtimeCall(context: Context, private val socket: RealtimeSocket) 
         if (closed) return
         closed = true
         socket.close()
-        micThread?.interrupt()
         speakerThread?.interrupt()
         queue.clear()
+        // Stopping ends the microphone thread's read; it's let go only once that thread is out of it.
+        val recording = synchronized(lock) { record.also { record = null } }
+        recording?.let { runCatching { it.stop() } }
+        micThread?.let { runCatching { it.join(MIC_STOP_MS) } }
+        recording?.let {
+            effects.forEach { effect -> runCatching { effect.release() } }
+            effects.clear()
+            it.release()
+        }
         synchronized(lock) {
-            record?.let {
-                runCatching { it.stop() }
-                effects.forEach { effect -> runCatching { effect.release() } }
-                effects.clear()
-                it.release()
-            }
-            record = null
             track?.let {
                 runCatching {
                     it.pause()
@@ -268,6 +273,7 @@ class AndroidRealtimeCall(context: Context, private val socket: RealtimeSocket) 
         const val POLL_MS = 50L
         const val WRITE_WAIT_MS = 5L
         const val SPEAKING_HANGOVER_MS = 300L
+        const val MIC_STOP_MS = 500L
         val RATES = listOf(24_000, 48_000, 16_000, 44_100)
 
         /** Linear resampling of mono 16-bit samples, good enough for speech the vendor transcribes. */

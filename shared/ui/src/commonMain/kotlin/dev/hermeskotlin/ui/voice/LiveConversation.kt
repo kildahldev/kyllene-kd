@@ -8,6 +8,8 @@ import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.SendOutcome
 import dev.hermeskotlin.core.chat.VoiceLiveTurn
 import dev.hermeskotlin.core.voice.LiveCall
+import dev.hermeskotlin.core.voice.DelegationPrompt
+import dev.hermeskotlin.core.voice.HandOff
 import dev.hermeskotlin.core.voice.LiveCommands
 import dev.hermeskotlin.core.voice.LiveEvent
 import dev.hermeskotlin.core.voice.LiveFragment
@@ -56,6 +58,12 @@ internal class LiveConversation(
     private val opener: String? = null,
     /** The session has answered or failed; finishing transport setup alone is not a result. */
     private val onConnectionResult: suspend () -> Unit = {},
+    /**
+     * The voice hands work over with the `ask_hermes` / `steer_hermes` / `cancel_hermes` tools (ElevenLabs, through
+     * [dev.hermeskotlin.core.voice.RealtimeLiveSession]), not GPT-Live's delegation. It says Hermes' reply word for
+     * word, so what Herald itself has it say goes as an instruction it answers in its own words.
+     */
+    private val handOff: Boolean = false,
 ) {
     private val transcript = ArrayList<LiveFragment>()
     private var eventSeq = 0
@@ -177,9 +185,13 @@ internal class LiveConversation(
                         }
                     }
                     is LiveEvent.Delegation -> {
-                        val ask = delegationPrompt(contextWindow())
+                        val ask = handedOver(event)
                         val asked = asking
                         when {
+                            // A change to the running task, or the end of it: not a new request.
+                            event.action == HandOff.Cancel -> cancelTask()
+                            event.action == HandOff.Steer && asked == null && session.state.value.running && delegation?.isActive == true ->
+                                launch { steerTask(event.id, ask.prompt, ask.context) }
                             ask.prompt.isNotEmpty() && isVoiceStopCommand(ask.prompt) -> ended.complete(null)
                             // The answer to what Hermes asked, not a new request: the turn waiting on it goes on.
                             // Once one taken meanwhile is in, it's that one.
@@ -190,18 +202,16 @@ internal class LiveConversation(
                                 withTimeoutOrNull(NEW_WORDS_WAIT_MS) { while (answeredUpTo != null) delay(POLL_MS) }
                                 val again = delegationPrompt(contextWindow())
                                 when {
-                                    answeredUpTo != null -> send(LiveCommands.commentary(nextId("say"), event.id, ALREADY_ANSWERED))
+                                    answeredUpTo != null -> aside(event.id, ALREADY_ANSWERED)
                                     isVoiceStopCommand(again.prompt) -> ended.complete(null)
-                                    session.state.value.inputRequests.isNotEmpty() -> send(
-                                        LiveCommands.commentary(nextId("say"), event.id, WAITING_ELSEWHERE),
-                                    )
-                                    else -> delegate(event.id, again.prompt, again.context)
+                                    session.state.value.inputRequests.isNotEmpty() -> aside(event.id, WAITING_ELSEWHERE)
+                                    else -> handedOver(event).let { delegate(event.id, it.prompt, it.context) }
                                 }
                             }
                             // A new request would stop the turn that waits on an answer.
-                            session.state.value.inputRequests.isNotEmpty() -> send(
-                                LiveCommands.commentary(nextId("say"), event.id, WAITING_ELSEWHERE),
-                            )
+                            session.state.value.inputRequests.isNotEmpty() -> aside(event.id, WAITING_ELSEWHERE)
+                            // A hand-off with no words the person said and no request named: nothing to ask Hermes.
+                            handOff && ask.prompt.isEmpty() -> Unit
                             else -> delegate(event.id, ask.prompt, ask.context)
                         }
                     }
@@ -213,6 +223,9 @@ internal class LiveConversation(
                         ended.complete(
                             if (event.reason == "closed") {
                                 getString(Res.string.voice_error_live_ended)
+                            } else if (event.reason == "session_limit") {
+                                // ElevenLabs ends a call at its length cap: a normal end, not a lost connection.
+                                getString(Res.string.voice_error_live_time_limit)
                             } else {
                                 getString(Res.string.voice_error_live_ended_because, event.reason)
                             },
@@ -232,7 +245,7 @@ internal class LiveConversation(
         if (opener != null) {
             launch {
                 started.await()
-                speakAside(opener)
+                speakAside(opener, instruction = true)
             }
         }
         // A question or an approval Hermes stops on goes to the voice to ask, once each; not before the voice is up,
@@ -281,8 +294,44 @@ internal class LiveConversation(
         return transcript.filter { it.endMs >= last.endMs - CONTEXT_WINDOW_MS }.takeLast(CONTEXT_FRAGMENTS)
     }
 
+    /**
+     * What a handover asks Hermes: the person's own words, with the exchange around them. A hand-off tool also names
+     * the model's restated request: it stands in when their words aren't there, and rides along in the context
+     * otherwise (Desktop's `delegationTurn`).
+     */
+    private fun handedOver(event: LiveEvent.Delegation): DelegationPrompt {
+        val heard = delegationPrompt(contextWindow())
+        val said = heard.prompt.takeIf { contextWindow().any { it.speaker == LiveFragment.Speaker.User && it.text.isNotBlank() } }.orEmpty()
+        val restated = event.request?.replace(WHITESPACE, " ")?.trim().orEmpty()
+        if (!handOff) return heard
+        val prompt = said.ifEmpty { restated }
+        val restatement = if (said.isNotEmpty() && restated.isNotEmpty() && restated != said) "\nVoice assistant's restatement of the request: $restated" else ""
+        return DelegationPrompt(prompt, heard.context + restatement)
+    }
+
+    /** `cancel_hermes`: the running turn stops, and nothing more of its answer is said. */
+    private fun CoroutineScope.cancelTask() {
+        val running = session.state.value.running
+        delegation?.cancel()
+        delegationId = null
+        state.update { it.copy(working = null) }
+        send(LiveCommands.dropRelayed())
+        if (running) launch { session.interrupt() }
+    }
+
+    /**
+     * `steer_hermes`: the change goes into the running turn (`session.steer`), whose reply keeps streaming to the
+     * voice. A turn that won't take it gets it as a new request.
+     */
+    private suspend fun CoroutineScope.steerTask(id: String, prompt: String, context: String) {
+        if (prompt.isEmpty()) return
+        if (session.steer(prompt, fallbackToPrompt = false) != SendOutcome.Sent) delegate(id, prompt, context)
+    }
+
     private fun CoroutineScope.delegate(id: String, prompt: String, context: String) {
         delegation?.cancel()
+        // What was still waiting to be said of the request this replaces isn't.
+        if (handOff && delegationId != null) send(LiveCommands.dropRelayed())
         delegationId = id
         // The request it replaces doesn't clear its tool once it's no longer the current one.
         state.update { it.copy(working = null) }
@@ -442,7 +491,7 @@ internal class LiveConversation(
     /** [answerAsked] while it judges; [sent] once the answer is in, or isn't going. */
     private suspend fun judgeAnswer(id: String?, request: InputRequest, sent: () -> Unit) {
         fun alreadyAnswered() {
-            if (id != null) send(LiveCommands.commentary(nextId("say"), id, ALREADY_ANSWERED))
+            if (id != null) aside(id, ALREADY_ANSWERED)
         }
         if (!waiting(request) || answering == request.id) return alreadyAnswered()
         withTimeoutOrNull(WORDS_WAIT_MS) { while (lastWords().isBlank()) delay(POLL_MS) }
@@ -455,7 +504,7 @@ internal class LiveConversation(
         }
         if (asking?.id != request.id || !waiting(request) || answering == request.id) return alreadyAnswered()
         if (request is InputRequest.Approval && lock.locked()) {
-            return send(LiveCommands.commentary(nextId("say"), id, "The phone locked. Ask the user to unlock it, then to say it again."))
+            return aside(id, "The phone locked. Ask the user to unlock it, then to say it again.")
         }
         // Taken without a handover only once the voice asked: else it's the voice's to hand over.
         val words = lastWordsSaid(putToThem = id == null)
@@ -470,7 +519,7 @@ internal class LiveConversation(
                 ?.let { InputAnswers.clarify(request, listOf(it)) }
             else -> null
         }
-        if (answer == null) return send(LiveCommands.commentary(nextId("say"), id, "That wasn't clear. ${askPrompt(request)}"))
+        if (answer == null) return aside(id, "That wasn't clear. ${askPrompt(request)}")
         // Before the answer goes: the turn's replies so far were there before it, and aren't said again.
         val askedKey = session.state.value.messages.lastOrNull { it is ChatMessage.User }?.key
         val before = session.state.value.messages.let { messages ->
@@ -493,7 +542,7 @@ internal class LiveConversation(
         sent()
         if (!answered) {
             // Still asking: what's said next is another go at the answer, not a request that stops the turn.
-            send(LiveCommands.commentary(nextId("say"), id, "The answer couldn't reach Hermes. Ask the user to say it again."))
+            aside(id, "The answer couldn't reach Hermes. Ask the user to say it again.")
             state.update { it.copy(error = session.state.value.error ?: getString(Res.string.voice_error_send_answer)) }
             return
         }
@@ -520,8 +569,21 @@ internal class LiveConversation(
         else -> null
     }
 
-    /** Tells the voice something outside any request's result, for it to say in its own words. */
-    private fun speakAside(content: String) = send(LiveCommands.commentary(nextId("say"), delegationId, content))
+    /**
+     * Tells the voice something outside any request's result, for it to say in its own words. [instruction]: [content]
+     * tells the voice what to do, rather than what to say.
+     */
+    private fun speakAside(content: String, instruction: Boolean = false) = aside(delegationId, content, instruction)
+
+    /**
+     * GPT-Live says commentary in its own words; a hand-off voice says it as it is, so there it goes as an instruction
+     * it answers.
+     */
+    private fun aside(delegationId: String?, content: String, instruction: Boolean = false) = when {
+        !handOff -> send(LiveCommands.commentary(nextId("say"), delegationId, content))
+        instruction -> send(LiveCommands.nudge(nextId("nudge"), content))
+        else -> send(LiveCommands.nudge(nextId("nudge"), "Tell the user this now, in your own words: $content"))
+    }
 
     /** Hands [markdown] to the voice as it should sound; false when none of it is speakable. */
     private fun speak(delegationId: String?, markdown: String): Boolean {
@@ -552,6 +614,7 @@ internal class LiveConversation(
         /** How long a handover right after an answer waits for words of its own before it's taken as that answer. */
         const val NEW_WORDS_WAIT_MS = 4_000L
         const val LOCK_CHECK_MS = 1_000L
+        val WHITESPACE = Regex("""\s+""")
         /** Words a voice asking for an approval offers as its answers. */
         val APPROVAL_CUES = setOf("yes", "no", "approve", "allow", "deny")
         val NOT_A_WORD = Regex("[^\\p{L}]+")
