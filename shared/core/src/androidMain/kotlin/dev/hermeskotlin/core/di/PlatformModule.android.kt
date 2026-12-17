@@ -29,7 +29,14 @@ import dev.hermeskotlin.core.voice.AndroidSpeechPlayer
 import dev.hermeskotlin.core.voice.ChatAudioRoute
 import dev.hermeskotlin.core.voice.ReadAloudVoices
 import dev.hermeskotlin.core.voice.FileReadAloudVoices
+import dev.hermeskotlin.core.voice.LiveCall
 import dev.hermeskotlin.core.voice.LiveCalls
+import dev.hermeskotlin.core.voice.AndroidRealtimeCall
+import dev.hermeskotlin.core.voice.RealtimeCall
+import dev.hermeskotlin.core.voice.RealtimeSocket
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.websocket.WebSockets
 import dev.hermeskotlin.core.voice.AndroidVoiceRecorder
 import dev.hermeskotlin.core.voice.SpeechPlayer
 import dev.hermeskotlin.core.voice.VoiceRecorder
@@ -54,7 +61,16 @@ actual val platformModule: Module = module {
     single<ReadAloudVoices> { FileReadAloudVoices(File(androidContext().cacheDir, "read-aloud")) }
     // One per screen, like the recorder: the chat and the assistant panel each stop only their own.
     factory<DeviceDictation> { AndroidDeviceDictation(androidContext()) }
-    single { LiveCalls { AndroidLiveCall(androidContext()) } }
+    single<LiveCalls> {
+        val context = androidContext()
+        // The vendor's socket gets a client of its own: none of the gateway's cookies or tokens go to it.
+        val vendor = HttpClient(OkHttp) { install(WebSockets) }
+        object : LiveCalls {
+            override fun create(): LiveCall = AndroidLiveCall(context)
+
+            override fun createRealtime(): RealtimeCall = AndroidRealtimeCall(context, RealtimeSocket(vendor))
+        }
+    }
     single {
         val keyguard = androidContext().getSystemService(KeyguardManager::class.java)
         DeviceLock { keyguard?.isKeyguardLocked == true }

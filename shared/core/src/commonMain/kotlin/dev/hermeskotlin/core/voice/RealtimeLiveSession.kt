@@ -146,8 +146,8 @@ class RealtimeLiveSession(
 
     override fun send(event: String): Boolean {
         if (finished) return false
-        val command = runCatching { Json.parseToJsonElement(event).jsonObject }.getOrNull() ?: return false
-        inbox.trySend { command(command) }
+        val parsed = runCatching { Json.parseToJsonElement(event).jsonObject }.getOrNull() ?: return false
+        inbox.trySend { carryOut(parsed) }
         return true
     }
 
@@ -172,7 +172,7 @@ class RealtimeLiveSession(
 
     // GPT-Live's commands, on this wire.
 
-    private fun command(command: JsonObject) {
+    private fun carryOut(command: JsonObject) {
         val content = (command["content"] as? JsonPrimitive)?.contentOrNull.orEmpty().replace(WHITESPACE, " ").trim()
         when ((command["type"] as? JsonPrimitive)?.contentOrNull) {
             "session.commentary.append" -> turns.speak(content, relayed = true)

@@ -57,8 +57,11 @@ data class VoiceLiveStatus(
     val selected: String? = null,
     val engines: Map<String, LiveEngineStatus> = emptyMap(),
 ) {
-    /** A live engine Herald can run is picked and can start. */
-    val live: Boolean get() = engine != null
+    /**
+     * GPT-Live is picked and can start. The watch's calls and what it's told of live voice are GPT-Live's (WebRTC)
+     * only; a phone call goes by [engine].
+     */
+    val live: Boolean get() = engine == LiveEngines.GPT_LIVE
 
     /** The live engine the call runs on, when one Herald knows is picked and can start; null for the chained chat. */
     val engine: String? get() = mode.takeIf { it in KNOWN_ENGINES && (engines[it]?.available ?: available) }

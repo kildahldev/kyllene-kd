@@ -556,7 +556,7 @@ object ConfigCatalog {
         "compression.codex_gpt55_autoraise" to "Raise compression to 85% for supported ChatGPT Codex models.",
         "auxiliary.compression.timeout" to "Seconds to wait for the compression model per call. Raise it for slow local models.",
         "voice.auto_tts" to "Speak every reply.",
-        "voice.voice_chat_mode" to "chained: speech to text, Hermes, then text to speech with the providers below. gpt-live: one OpenAI voice model listens and talks, and hands each real request to Hermes. gpt-live needs an OpenAI key.",
+        "voice.voice_chat_mode" to "chained: speech to text, Hermes, then text to speech with the providers below. gpt-live: one OpenAI voice model listens and talks, and hands each real request to Hermes. gpt-live needs an OpenAI key. elevenlabs-live: the same with ElevenLabs Realtime, on the Android app; it needs an ElevenLabs key on the gateway.",
         "voice.gpt_live.voice" to "Voice for GPT-Live. Custom voice IDs work too.",
         "voice.gpt_live.instructions" to "Extra sentences for the live voice (tone, pace, language). Hermes keeps its own system prompt.",
         "tts.xai.voice_id" to "xAI voice ID (like eve) or a custom one.",
