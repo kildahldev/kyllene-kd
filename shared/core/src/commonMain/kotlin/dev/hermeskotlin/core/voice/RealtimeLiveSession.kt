@@ -246,7 +246,7 @@ class RealtimeLiveSession(
         if (event.itemId in cut) return
         val pcm = runCatching { Base64.decode(event.base64) }.getOrNull() ?: return
         if (pcm.isEmpty()) return
-        val ms = pcm.size / BYTES_PER_MS
+        val ms = (pcm.size / BYTES_PER_MS).toLong()
         // The speaker may have run dry since: the next audio starts where playback is now, not where the queue ended.
         queuedMs = maxOf(queuedMs, call.playedMs())
         val last = spoken.lastOrNull()
