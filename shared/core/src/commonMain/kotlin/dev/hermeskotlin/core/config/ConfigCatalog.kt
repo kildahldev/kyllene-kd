@@ -383,7 +383,7 @@ object ConfigCatalog {
         "agent.image_input_mode" to listOf("auto", "native", "text"),
         "code_execution.mode" to listOf("project", "strict"),
         "stt.provider" to listOf("local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"),
-        "voice.voice_chat_mode" to listOf("chained", "gpt-live"),
+        "voice.voice_chat_mode" to listOf("chained", "gpt-live", "elevenlabs-live"),
         "voice.gpt_live.voice" to listOf(
             "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
         ),

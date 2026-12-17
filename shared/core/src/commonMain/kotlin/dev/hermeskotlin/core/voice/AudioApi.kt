@@ -43,7 +43,9 @@ private data class LeaseRequest(val lease: String, val active: Boolean)
 
 /**
  * Which voice chat the profile picked (`voice.voice_chat_mode`): Desktop's chained listen → send → read
- * aloud, or GPT-Live, and whether GPT-Live can start (an OpenAI key resolves on the gateway).
+ * aloud, or a live engine, and whether it can start (its key resolves on the gateway). [mode] is the engine the
+ * next conversation mounts, `auto` already resolved by the gateway. Newer gateways also send [selected] (what config
+ * says) and [engines], each engine's own readiness; an older one only knows GPT-Live and sends neither.
  */
 @Serializable
 data class VoiceLiveStatus(
@@ -52,13 +54,29 @@ data class VoiceLiveStatus(
     val reason: String? = null,
     val model: String? = null,
     val voice: String? = null,
+    val selected: String? = null,
+    val engines: Map<String, LiveEngineStatus> = emptyMap(),
 ) {
-    /** GPT-Live is picked and can start. */
-    val live: Boolean get() = mode == "gpt-live" && available
+    /** A live engine Herald can run is picked and can start. */
+    val live: Boolean get() = engine != null
+
+    /** The live engine the call runs on, when one Herald knows is picked and can start; null for the chained chat. */
+    val engine: String? get() = mode.takeIf { it in KNOWN_ENGINES && (engines[it]?.available ?: available) }
+
+    private companion object {
+        val KNOWN_ENGINES = setOf(LiveEngines.GPT_LIVE, LiveEngines.ELEVENLABS_LIVE)
+    }
 }
+
+/** One engine's readiness on the gateway, never its key. */
+@Serializable
+data class LiveEngineStatus(val available: Boolean = false, val reason: String? = null, val model: String? = null, val voice: String? = null)
 
 @Serializable
 private data class LiveSessionRequest(val sdp: String, val history: List<LiveHistoryMessage>)
+
+@Serializable
+private data class RealtimeSessionRequest(val engine: String, val history: List<LiveHistoryMessage>)
 
 @Serializable
 private data class LiveTransport(val sdp: String = "")
@@ -117,6 +135,20 @@ class AudioApi(private val client: HttpClient) {
             waitUpTo(LIVE_SESSION_MS)
         }
     }.map { it.body<LiveSessionResponse>().transport?.sdp.orEmpty() }
+
+    /**
+     * Opens a session on a WebSocket [engine] (`elevenlabs-live`): the gateway mints a short-lived token with the
+     * vendor key, which never reaches the phone, and builds the session the call sends first, opening with [history].
+     * A grant without what the call needs fails.
+     */
+    suspend fun startRealtimeLive(url: GatewayUrl, engine: String, history: List<LiveHistoryMessage>, profile: String?): ApiResult<RealtimeGrant> = apiCall {
+        client.post(url.resolve("api/audio/voice-live/session")) {
+            profile?.let { parameter("profile", it) }
+            contentType(ContentType.Application.Json)
+            setBody(RealtimeSessionRequest(engine, history))
+            waitUpTo(LIVE_SESSION_MS)
+        }
+    }.map { parseRealtimeGrant(it.body<JsonObject>()) ?: error("the gateway's session has no token, address or session") }
 
     /**
      * Tells the gateway a voice surface is active, so it warms the speech engine before the first

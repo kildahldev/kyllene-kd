@@ -37,8 +37,11 @@ data class LiveText(val type: String, val text: String)
 sealed interface LiveEvent {
     data object Started : LiveEvent
     data class Transcript(val fragment: LiveFragment) : LiveEvent
-    /** The voice handed the request to Hermes. The event carries no text; the transcript says what was asked. */
-    data class Delegation(val id: String) : LiveEvent
+    /**
+     * The voice handed the request to Hermes. GPT-Live's carries no text: the transcript says what was asked. A
+     * hand-off tool's ([RealtimeLiveSession]) says what it wants done ([action]) and the model's restated [request].
+     */
+    data class Delegation(val id: String, val action: HandOff? = null, val request: String? = null) : LiveEvent
     data class Failure(val message: String) : LiveEvent
     data class Closed(val reason: String, val usageSeconds: Double?) : LiveEvent
 }
@@ -60,7 +63,11 @@ fun parseLiveEvent(raw: String): LiveEvent? {
                 event.number("end_ms")?.toLong() ?: 0,
             ),
         )
-        "session.delegation.created" -> (event["delegation"] as? JsonObject)?.text("id")?.let(LiveEvent::Delegation)
+        "session.delegation.created" -> (event["delegation"] as? JsonObject)?.let { delegation ->
+            val id = delegation.text("id") ?: return null
+            val action = delegation.text("action")?.let { name -> HandOff.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+            LiveEvent.Delegation(id, action, delegation.text("request")?.takeIf { it.isNotBlank() })
+        }
         "error" -> {
             val error = event["error"] as? JsonObject
             // A late append after the call was closed is expected noise.
@@ -89,6 +96,19 @@ object LiveCommands {
     }.toString()
 
     fun close() = buildJsonObject { put("type", "session.close") }.toString()
+
+    /**
+     * Asks the voice to answer now, with [content] as the instruction it answers (a hand-off engine only: GPT-Live
+     * takes [instructions] for the rest of the call instead).
+     */
+    fun nudge(id: String, content: String) = append(NUDGE, id, null, content)
+
+    /** The request was replaced: what of its answer still waits to be said isn't (a hand-off engine only). */
+    fun dropRelayed() = buildJsonObject { put("type", DROP_RELAYED) }.toString()
+
+    /** Herald's own commands, which only [RealtimeLiveSession] carries out; never on GPT-Live's channel. */
+    const val NUDGE = "herald.nudge"
+    const val DROP_RELAYED = "herald.drop_relayed"
 
     private fun append(type: String, id: String, delegationId: String?, content: String) = buildJsonObject {
         put("type", type)
@@ -193,8 +213,9 @@ fun delegationPrompt(fragments: List<LiveFragment>): DelegationPrompt {
 }
 
 /**
- * The phone's side of a GPT-Live call: microphone in, the voice out of the speaker, and the event channel.
- * One call per instance.
+ * The phone's side of a live call: microphone in, the voice out of the speaker, and the event channel in GPT-Live's
+ * events. A GPT-Live call is WebRTC ([connect]); an ElevenLabs one is a [RealtimeLiveSession], which opens with its
+ * grant instead. One call per instance.
  */
 interface LiveCall {
     /**
@@ -239,6 +260,9 @@ interface LiveAudioOutput {
 /** Makes [LiveCall]s; null where the platform has no WebRTC. */
 fun interface LiveCalls {
     fun create(): LiveCall?
+
+    /** A WebSocket call for a hand-off engine (ElevenLabs); null where the platform has none. */
+    fun createRealtime(): RealtimeCall? = null
 }
 
 private val WHITESPACE = Regex("""\s+""")
