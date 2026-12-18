@@ -24,6 +24,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -47,7 +49,13 @@ class ConfigViewModelTest {
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
 
     @BeforeTest fun setUp() = Dispatchers.setMain(dispatcher)
-    @AfterTest fun tearDown() = Dispatchers.resetMain()
+    /** Every model made, so none keeps collecting [VoiceChats] on a Main that the next test class has no more. */
+    private val models = mutableListOf<ConfigViewModel>()
+
+    @AfterTest fun tearDown() {
+        models.forEach { it.viewModelScope.cancel() }
+        Dispatchers.resetMain()
+    }
 
     private val schema = """{"fields":{
         "approvals.mode":{"type":"select","description":"Approval mode","category":"security","options":["manual","smart","off"]},
@@ -94,7 +102,7 @@ class ConfigViewModelTest {
             }
         }
         val client = createHttpClient(MockEngine(engine))
-        return ConfigViewModel(ConfigApi(client), AudioApi(client)).also { it.bind(gateway, "rin") }
+        return ConfigViewModel(ConfigApi(client), AudioApi(client)).also { models += it; it.bind(gateway, "rin") }
     }
 
     private fun ConfigViewModel.entry(key: String) = ConfigCatalog.entry(key, state.value.schema!!, state.value.values!!)!!
