@@ -20,6 +20,7 @@ import dev.hermeskotlin.core.storage.EncryptedKeyValueStore
 import dev.hermeskotlin.core.storage.KeyValueStore
 import dev.hermeskotlin.core.voice.AndroidDeviceDictation
 import dev.hermeskotlin.core.voice.AndroidLiveCall
+import dev.hermeskotlin.core.voice.LiveCallTelecom
 import dev.hermeskotlin.core.voice.DeviceDictation
 import dev.hermeskotlin.core.voice.DeviceLock
 import android.app.KeyguardManager
@@ -61,14 +62,17 @@ actual val platformModule: Module = module {
     single<ReadAloudVoices> { FileReadAloudVoices(File(androidContext().cacheDir, "read-aloud")) }
     // One per screen, like the recorder: the chat and the assistant panel each stop only their own.
     factory<DeviceDictation> { AndroidDeviceDictation(androidContext()) }
+    // One for the app: it registers with Telecom once, and the app gives it how to end a call.
+    single { LiveCallTelecom(androidContext()) }
     single<LiveCalls> {
         val context = androidContext()
+        val telecom = get<LiveCallTelecom>()
         // The vendor's socket gets a client of its own: none of the gateway's cookies or tokens go to it.
         val vendor = HttpClient(OkHttp) { install(WebSockets) }
         object : LiveCalls {
-            override fun create(): LiveCall = AndroidLiveCall(context)
+            override fun create(): LiveCall = AndroidLiveCall(context, telecom)
 
-            override fun createRealtime(): RealtimeCall = AndroidRealtimeCall(context, RealtimeSocket(vendor))
+            override fun createRealtime(): RealtimeCall = AndroidRealtimeCall(context, RealtimeSocket(vendor), telecom = telecom)
         }
     }
     single {

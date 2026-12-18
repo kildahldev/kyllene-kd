@@ -3,7 +3,9 @@ package dev.hermeskotlin.android.notify
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -40,8 +42,10 @@ class VoiceCallService : Service() {
                 this,
                 ChatNotifications.VOICE_ID,
                 notifications.voiceCall(end),
-                // Types are Android 10+; the microphone one, 11+.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0,
+                voiceCallTypes(
+                    Build.VERSION.SDK_INT,
+                    checkSelfPermission(Manifest.permission.MANAGE_OWN_CALLS) == PackageManager.PERMISSION_GRANTED,
+                ),
             )
         } catch (e: Exception) {
             // Android 14+ refuses a microphone service without the permission, or from the background.
@@ -65,6 +69,16 @@ class VoiceCallService : Service() {
     private companion object {
         const val ACTION_END = "dev.hermeskotlin.voice.END"
     }
+}
+
+/**
+ * The service's foreground types: the microphone (Android 11+), and on Android 14+, where Telecom wants a call it
+ * has to run in a phone-call service, also that one, when the app may manage its own calls.
+ */
+internal fun voiceCallTypes(sdk: Int, manageOwnCalls: Boolean): Int {
+    if (sdk < Build.VERSION_CODES.R) return 0
+    val call = if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && manageOwnCalls) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0
+    return ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or call
 }
 
 /**

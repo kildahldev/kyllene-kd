@@ -8,10 +8,13 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.DataChannel
@@ -38,7 +41,7 @@ import kotlin.math.sqrt
  * speaker, so without it the model hears itself), the voice played as a call, and the `oai-events`
  * data channel. Desktop's VoiceLiveSession, on Android.
  */
-class AndroidLiveCall(context: Context) : LiveCall {
+class AndroidLiveCall(context: Context, telecom: LiveCallTelecom? = null) : LiveCall {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val appContext = context.applicationContext
     private val incoming = Channel<String>(Channel.UNLIMITED)
@@ -50,15 +53,32 @@ class AndroidLiveCall(context: Context) : LiveCall {
     private var channel: DataChannel? = null
     private var audioTrack: org.webrtc.AudioTrack? = null
     private var audioSource: org.webrtc.AudioSource? = null
-    private val routing = LiveCallRouting(audioManager, appContext)
+    private val routing = LiveCallRouting(audioManager, appContext, telecom).also { it.onTelecomMute = ::telecomMuted }
     override val audioOutput: LiveAudioOutput? get() = routing.output
 
     @Volatile private var closed = false
+    /** The call couldn't start, or its connection failed; the other side closed it. For how Telecom is told it ended. */
+    @Volatile private var failed = false
+    @Volatile private var dropped = false
+    @Volatile private var userMuted = false
+    /** Muted from Telecom: a car's or a watch's button. */
+    @Volatile private var carMuted = false
     @Volatile private var micLevel = 0f
     @Volatile private var loudAt = 0L
     @Volatile private var statsPending = false
 
     override suspend fun connect(answer: suspend (offerSdp: String) -> String) {
+        try {
+            open(answer)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            failed = true
+            throw e
+        }
+    }
+
+    private suspend fun open(answer: suspend (offerSdp: String) -> String) {
         initialize(appContext)
         routeAudio()
         // WebRTC's own echo canceller rather than the phone's: with the voice on the speaker, many phones'
@@ -85,7 +105,18 @@ class AndroidLiveCall(context: Context) : LiveCall {
                 }
 
                 override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
-                    if (state == PeerConnection.PeerConnectionState.FAILED || state == PeerConnection.PeerConnectionState.CLOSED) incoming.close()
+                    when (state) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> routing.connected()
+                        PeerConnection.PeerConnectionState.FAILED -> {
+                            failed = true
+                            incoming.close()
+                        }
+                        PeerConnection.PeerConnectionState.CLOSED -> {
+                            dropped = true
+                            incoming.close()
+                        }
+                        else -> Unit
+                    }
                 }
 
                 override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -124,7 +155,10 @@ class AndroidLiveCall(context: Context) : LiveCall {
             }
 
             override fun onStateChange() {
-                if (channel.state() == DataChannel.State.CLOSED) incoming.close()
+                if (channel.state() == DataChannel.State.CLOSED) {
+                    dropped = true
+                    incoming.close()
+                }
             }
 
             override fun onBufferedAmountChange(previous: Long) = Unit
@@ -164,6 +198,17 @@ class AndroidLiveCall(context: Context) : LiveCall {
     override fun micLevel(): Float = micLevel
 
     override fun setMuted(muted: Boolean) {
+        userMuted = muted
+        applyMute()
+    }
+
+    private fun telecomMuted(muted: Boolean) {
+        carMuted = muted
+        applyMute()
+    }
+
+    private fun applyMute() {
+        val muted = userMuted || carMuted
         audioTrack?.setEnabled(!muted)
         if (muted) micLevel = 0f
     }
@@ -189,7 +234,7 @@ class AndroidLiveCall(context: Context) : LiveCall {
     /** A call goes to the speaker (or the headset when one is in), with the phone's call processing. */
     internal fun routeAudio() = routing.route()
 
-    private fun unrouteAudio() = routing.unroute()
+    private fun unrouteAudio() = routing.unroute(liveCallEnd(failed, dropped))
 
     internal companion object {
         const val ICE_GATHER_MS = 10_000L
@@ -223,21 +268,62 @@ class AndroidLiveCall(context: Context) : LiveCall {
 }
 
 /**
- * A live call's audio route: call mode, and the speaker (or the headset when one is in), with Audio output to switch it
- * on Android 12 and later. Shared by the WebRTC and the WebSocket call.
+ * A live call's audio route: call mode, and the speaker (or the headset when one is in), with Audio output to switch it.
+ * Shared by the WebRTC and the WebSocket call.
+ *
+ * With [telecom], the call is a phone call to Android ([LiveCallTelecom]): Telecom routes it (a car or headset over
+ * Bluetooth gets it as a hands-free call) and Audio output asks Telecom. When Telecom doesn't take the call, or
+ * there's none, it's routed directly, with the communication device on Android 12 and later.
  */
-internal class LiveCallRouting(private val audioManager: AudioManager, context: Context) {
+internal class LiveCallRouting(
+    private val audioManager: AudioManager,
+    context: Context,
+    private val telecom: LiveCallTelecom? = null,
+) : TelecomCallOwner {
     private var previousMode = AudioManager.MODE_NORMAL
-    private var routed = false
-    val output = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        AndroidLiveAudioOutput(audioManager, context.mainExecutor)
+    @Volatile private var routed = false
+    private val routes = MutableStateFlow(LiveAudioRoutes())
+    private val direct = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        AndroidLiveAudioOutput(audioManager, context.mainExecutor, routes)
+    } else null
+    /** The call in Telecom; null when it's routed directly. */
+    @Volatile private var session: TelecomLiveSession? = null
+
+    /** Telecom's mute, set from a car or a watch: the call's microphone follows it. */
+    var onTelecomMute: ((Boolean) -> Unit)? = null
+
+    val output: LiveAudioOutput? = if (direct != null || telecom != null) {
+        object : LiveAudioOutput {
+            override val state: StateFlow<LiveAudioRoutes> = routes.asStateFlow()
+
+            override suspend fun select(id: Int): Boolean {
+                val session = session
+                return if (session != null) routed && session.select(id) else direct?.select(id) == true
+            }
+        }
     } else null
 
-    @Suppress("DEPRECATION")
+    @Synchronized
     fun route() {
+        if (routed) return
         previousMode = audioManager.mode
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         routed = true
+        val session = telecom?.start(this)
+        this.session = session
+        if (session == null) routeDirectly()
+    }
+
+    /** The call connected to the voice: Telecom shows it as active. */
+    fun connected() {
+        session?.connected()
+    }
+
+    @Synchronized
+    @Suppress("DEPRECATION")
+    override fun routeDirectly() {
+        session = null
+        if (!routed) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             val headset = devices.firstOrNull { it.type in HEADSETS }
@@ -254,18 +340,38 @@ internal class LiveCallRouting(private val audioManager: AudioManager, context: 
                 } catch (_: IllegalArgumentException) {
                 }
             }
-            output?.start()
+            direct?.start()
         } else {
             audioManager.isSpeakerphoneOn = !audioManager.isWiredHeadsetOn && !audioManager.isBluetoothScoOn
         }
     }
 
+    @Synchronized
+    override fun telecomRoutes(routes: LiveAudioRoutes) {
+        if (routed && session != null) this.routes.value = routes
+    }
+
+    override fun telecomMuted(muted: Boolean) {
+        onTelecomMute?.invoke(muted)
+    }
+
+    override fun hangUp() {
+        if (telecom?.postHangUp() != true) Log.w(LiveCallTelecom.TAG, "Telecom ended the live call, but nothing here can end it")
+    }
+
+    /** Lets the route go; [end] says how the call ended, for Telecom. */
+    @Synchronized
     @Suppress("DEPRECATION")
-    fun unroute() {
+    fun unroute(end: LiveCallEnd = LiveCallEnd.Local) {
         if (!routed) return
         routed = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            output?.stop()
+        val session = session
+        this.session = null
+        if (session != null) {
+            session.ended(end)
+            routes.value = LiveAudioRoutes()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            direct?.stop()
             audioManager.clearCommunicationDevice()
         } else audioManager.isSpeakerphoneOn = false
         audioManager.mode = previousMode
@@ -284,8 +390,8 @@ internal class LiveCallRouting(private val audioManager: AudioManager, context: 
 internal class AndroidLiveAudioOutput(
     private val audio: AudioManager,
     private val executor: Executor,
+    private val routes: MutableStateFlow<LiveAudioRoutes> = MutableStateFlow(LiveAudioRoutes()),
 ) : LiveAudioOutput {
-    private val routes = MutableStateFlow(LiveAudioRoutes())
     override val state = routes.asStateFlow()
     private var active = false
     private val routeChanges = AudioManager.OnCommunicationDeviceChangedListener { refresh() }

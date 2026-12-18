@@ -40,16 +40,21 @@ class AndroidRealtimeCall(
     context: Context,
     private val socket: RealtimeSocket,
     private val backend: RealtimeAudioBackend = DEFAULT_AUDIO,
+    telecom: LiveCallTelecom? = null,
 ) : RealtimeCall {
     private val appContext = context.applicationContext
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val routing = LiveCallRouting(audioManager, appContext)
+    private val routing = LiveCallRouting(audioManager, appContext, telecom).also { it.onTelecomMute = ::telecomMuted }
     override val audioOutput: LiveAudioOutput? get() = routing.output
     override val events: ReceiveChannel<String> get() = socket.events
 
     @Volatile private var closed = false
     @Volatile private var audio: RealtimeAudio? = null
     @Volatile private var muted = false
+    /** Muted from Telecom: a car's or a watch's button. */
+    @Volatile private var carMuted = false
+    /** The call couldn't start; for how Telecom is told it ended. */
+    @Volatile private var failed = false
 
     override suspend fun connect(url: String, protocols: List<String>, onMicFrame: (ByteArray) -> Unit) {
         routing.route()
@@ -57,12 +62,13 @@ class AndroidRealtimeCall(
             socket.connect(url, protocols)
             if (closed) return
             val audio = openAudio(onMicFrame)
-            audio.setMuted(muted)
+            audio.setMuted(muted || carMuted)
             this.audio = audio
-            if (closed) audio.close()
+            if (closed) audio.close() else routing.connected()
             // What the call's audio runs on, for a report of echo: no token, no audio.
             Log.i(TAG, "ElevenLabs call audio: ${audio.status()}, route ${route()}")
         } catch (e: Throwable) {
+            if (e !is CancellationException) failed = true
             close()
             throw e
         }
@@ -112,19 +118,26 @@ class AndroidRealtimeCall(
 
     override fun speaking(): Boolean = audio?.speaking() == true
 
-    override fun micLevel(): Float = if (muted) 0f else audio?.micLevel() ?: 0f
+    override fun micLevel(): Float = if (muted || carMuted) 0f else audio?.micLevel() ?: 0f
 
     override fun setMuted(muted: Boolean) {
         this.muted = muted
-        audio?.setMuted(muted)
+        audio?.setMuted(muted || carMuted)
+    }
+
+    private fun telecomMuted(muted: Boolean) {
+        carMuted = muted
+        audio?.setMuted(this.muted || muted)
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        // The vendor closed it when its socket did before this.
+        val remote = socket.closeCode() != null
         socket.close()
         audio?.close()
-        routing.unroute()
+        routing.unroute(liveCallEnd(failed, remote))
     }
 
     @Suppress("DEPRECATION")

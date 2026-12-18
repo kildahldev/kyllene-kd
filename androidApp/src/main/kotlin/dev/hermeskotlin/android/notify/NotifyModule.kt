@@ -19,6 +19,7 @@ import dev.hermeskotlin.core.inbox.InboxNotices
 import dev.hermeskotlin.core.push.PushKeys
 import dev.hermeskotlin.core.push.PushSetup
 import dev.hermeskotlin.core.auth.SignInKeepAlive
+import dev.hermeskotlin.core.voice.LiveCallTelecom
 import dev.hermeskotlin.core.voice.ReadAloudKeepAlive
 import dev.hermeskotlin.core.voice.VoiceKeepAlive
 import dev.hermeskotlin.core.wear.WatchRelay
@@ -44,7 +45,8 @@ val notifyModule = module {
     // Why the agent called, from the call picked up on the watch to the call the watch starts.
     single { CallOpeners() }
     single { RequestAnswers(get(), get(), get(), get(), get()) }
-    single { VoiceCallKeeper(androidContext()) } bind VoiceKeepAlive::class
+    // A car's hang-up button (Telecom) ends the call as the notification's End does.
+    single { VoiceCallKeeper(androidContext()).also { keeper -> get<LiveCallTelecom>().hangUp = keeper::end } } bind VoiceKeepAlive::class
     single { ReadAloudKeeper(androidContext()) } bind ReadAloudKeepAlive::class
     single { ChatServiceKeeper(androidContext()) }
     single { SignInKeeper(androidContext(), get()) } bind SignInKeepAlive::class

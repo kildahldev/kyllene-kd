@@ -80,6 +80,7 @@ kotlin {
             implementation(libs.markdown.parser)
             implementation(libs.koin.android)
             implementation(libs.androidx.core.ktx)
+            implementation(libs.androidx.core.telecom)
             implementation(libs.webrtc.android)
         }
         getByName("androidHostTest").dependencies {
