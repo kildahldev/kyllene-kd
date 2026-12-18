@@ -1,10 +1,6 @@
 package dev.hermeskotlin.core.voice
 
-import java.util.Base64
 import java.util.concurrent.TimeUnit
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -72,43 +68,13 @@ internal object LinuxRealtimeOkHttpSockets : LinuxRealtimeSockets {
     }
 }
 
-/** A server event, the parts the call itself acts on. [audio] is the base64 of an audio delta. */
-internal class LinuxRealtimeEvent(val type: String, val responseId: String?, val audio: String?)
+// RFC 7230 token characters: what a subprotocol may hold, and what a browser's WebSocket accepts.
+private val SUBPROTOCOL = Regex("""[A-Za-z0-9!#$%&'*+.^_`|~-]+""")
 
-/** The OpenAI Realtime events the call reads and writes itself; everything else is the caller's. */
-internal object LinuxRealtimeWire {
-    /** An empty append: keeps a muted call's socket from closing for idleness, and adds no audio. */
-    const val KEEP_ALIVE = """{"type":"input_audio_buffer.append","audio":""}"""
-
-    // RFC 7230 token characters: what a subprotocol may hold, and what a browser's WebSocket accepts.
-    private val TOKEN = Regex("""[A-Za-z0-9!#$%&'*+.^_`|~-]+""")
-
-    /**
-     * The subprotocols that carry the short-lived [token]: a header, never the URL. A token that couldn't be one is
-     * refused here, as the HTTP client would otherwise quote it in its error.
-     */
-    fun protocols(token: String): List<String> {
-        require(TOKEN.matches(token)) { "The voice service's token isn't valid." }
-        return listOf("realtime", "openai-insecure-api-key.$token")
-    }
-
-    /** `input_audio_buffer.append` for 24 kHz mono PCM16. */
-    fun append(pcm: ByteArray): String =
-        // Base64 needs no escaping in a JSON string.
-        """{"type":"input_audio_buffer.append","audio":"${Base64.getEncoder().encodeToString(pcm)}"}"""
-
-    /** Reads a server event; null for garbage or an event without a type. */
-    fun parse(text: String): LinuxRealtimeEvent? {
-        val event = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
-            ?: return null
-        fun string(key: String) = (event[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val type = string("type") ?: return null
-        // `response.created` carries its id in `response`; the events of a response carry `response_id`.
-        val response = (event["response"] as? JsonObject)?.get("id")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content
-        // GA names the delta's audio `delta`; the beta event `response.audio.delta` may carry `audio`.
-        return LinuxRealtimeEvent(type, string("response_id") ?: response, string("delta") ?: string("audio"))
-    }
-
-    /** The PCM in an audio delta; null when it isn't base64. */
-    fun audio(base64: String): ByteArray? = try { Base64.getDecoder().decode(base64) } catch (_: IllegalArgumentException) { null }
+/**
+ * Refuses subprotocols that couldn't go in the upgrade's header. One carries the token, and the HTTP client would
+ * quote a bad header value in its error, so this says only that it isn't valid.
+ */
+internal fun checkLinuxRealtimeProtocols(protocols: List<String>) {
+    require(protocols.isNotEmpty() && protocols.all(SUBPROTOCOL::matches)) { "The voice service's token isn't valid." }
 }

@@ -43,7 +43,7 @@ class LinuxRealtimeSocketTest {
                 }
             }
             val events = LinkedBlockingQueue<String>()
-            val socket = LinuxRealtimeOkHttpSockets.open("ws://127.0.0.1:${server.localPort}/v1/convai/realtime", LinuxRealtimeWire.protocols(token),
+            val socket = LinuxRealtimeOkHttpSockets.open("ws://127.0.0.1:${server.localPort}/v1/convai/realtime", listOf("realtime", "openai-insecure-api-key.$token"),
                 object : LinuxRealtimeSocketListener {
                     override fun opened() { events += "opened" }
                     override fun text(text: String) { events += "text $text" }
@@ -58,8 +58,9 @@ class LinuxRealtimeSocketTest {
                 lines.first { it.startsWith("Sec-WebSocket-Protocol:", ignoreCase = true) }.substringAfter(':').trim())
             assertEquals("opened", events.poll(5, TimeUnit.SECONDS))
             assertEquals("""text {"type":"session.created"}""", events.poll(5, TimeUnit.SECONDS))
-            assertTrue(socket.send(LinuxRealtimeWire.KEEP_ALIVE))
-            assertEquals(LinuxRealtimeWire.KEEP_ALIVE, fromClient.get(5, TimeUnit.SECONDS))
+            val keepAlive = """{"type":"input_audio_buffer.append","audio":""}"""
+            assertTrue(socket.send(keepAlive))
+            assertEquals(keepAlive, fromClient.get(5, TimeUnit.SECONDS))
             assertEquals("closed 1000 Max call duration exceeded", events.poll(5, TimeUnit.SECONDS))
             assertEquals(1000, closeCode.get(5, TimeUnit.SECONDS))
         }
@@ -75,7 +76,7 @@ class LinuxRealtimeSocketTest {
                 }
             }
             val failed = CompletableFuture<Int?>()
-            LinuxRealtimeOkHttpSockets.open("ws://127.0.0.1:${server.localPort}/", LinuxRealtimeWire.protocols("t"), object : LinuxRealtimeSocketListener {
+            LinuxRealtimeOkHttpSockets.open("ws://127.0.0.1:${server.localPort}/", listOf("realtime", "openai-insecure-api-key.t"), object : LinuxRealtimeSocketListener {
                 override fun opened() = Unit
                 override fun text(text: String) = Unit
                 override fun binary() = Unit
