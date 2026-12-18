@@ -247,6 +247,80 @@ class ConfigCatalogTest {
         assertEquals(JsonPrimitive(""), assertIs<ConfigControl.Choice>(ConfigCatalog.entry("x.mode", ConfigSchema(mapOf("x.mode" to both)), config("{}"))!!.control).valueOf(""))
     }
 
+    private val liveSchema = ConfigSchema(
+        fields = mapOf(
+            "voice.voice_chat_mode" to ConfigField("select", "", "voice", options("chained", "gpt-live", "elevenlabs-live")),
+            "voice.gpt_live.voice" to ConfigField("string", "GPT-Live voice", "voice"),
+            "voice.elevenlabs_live.model" to ConfigField("select", "ElevenLabs Realtime voice model", "voice", options("eleven_realtime_v1_mini", "eleven_realtime_v1_max")),
+            "voice.elevenlabs_live.voice" to ConfigField("string", "ElevenLabs Realtime voice name", "voice"),
+            "voice.elevenlabs_live.instructions" to ConfigField("string", "Extra persona instructions", "voice"),
+            "tts.provider" to ConfigField("select", "", "tts", options("edge")),
+        ),
+    )
+
+    private val library = listOf(
+        dev.hermeskotlin.core.voice.ElevenLabsVoice("JBFqnCBsd6RMkjVDRZzb", "George - Warm, Captivating Storyteller", "male, british"),
+        dev.hermeskotlin.core.voice.ElevenLabsVoice("EXAVITQu4vr4xnSDxMaL", "Sarah - Mature, Reassuring", "premade"),
+    )
+
+    @Test
+    fun voiceShowsTheElevenLabsLiveKeysByTheLiveVoiceOnes() {
+        val keys = ConfigCatalog.entries(section("voice"), liveSchema, config("{}")).map { it.key }
+
+        assertEquals(
+            listOf("voice.voice_chat_mode", "voice.gpt_live.voice", "voice.elevenlabs_live.voice", "voice.elevenlabs_live.model", "voice.elevenlabs_live.instructions", "tts.provider"),
+            keys,
+        )
+        val entries = ConfigCatalog.entries(section("voice"), liveSchema, config("{}")).associateBy { it.key }
+        assertEquals("ElevenLabs Live voice", entries.getValue("voice.elevenlabs_live.voice").label)
+        assertEquals(
+            ConfigControl.Choice(listOf("eleven_realtime_v1_mini", "eleven_realtime_v1_max", "eleven_realtime_v1_1_mini"), other = true),
+            entries.getValue("voice.elevenlabs_live.model").control,
+        )
+        assertEquals(ConfigControl.Text, entries.getValue("voice.elevenlabs_live.instructions").control)
+    }
+
+    @Test
+    fun theLiveVoiceOffersTheBuiltInNamesWithoutALibrary() {
+        val entry = ConfigCatalog.entry("voice.elevenlabs_live.voice", liveSchema, config("{}"))!!
+        val choice = assertIs<ConfigControl.Choice>(entry.control)
+
+        assertEquals(ConfigCatalog.ELEVENLABS_LIVE_NAMES, choice.options)
+        assertTrue("default" in choice.options && "brian" in choice.options)
+        // Any voice ID may be typed in too.
+        assertTrue(choice.other)
+        assertEquals("brian", choice.nameOf("brian"))
+    }
+
+    @Test
+    fun theLiveVoiceOffersTheLibraryByNameAndSavesTheId() {
+        val values = config("""{"voice":{"elevenlabs_live":{"voice":"JBFqnCBsd6RMkjVDRZzb"}}}""")
+        val entry = ConfigCatalog.entry("voice.elevenlabs_live.voice", liveSchema, values, library)!!
+        val choice = assertIs<ConfigControl.Choice>(entry.control)
+
+        assertEquals(listOf("JBFqnCBsd6RMkjVDRZzb", "EXAVITQu4vr4xnSDxMaL") + ConfigCatalog.ELEVENLABS_LIVE_NAMES, choice.options)
+        assertEquals(OptionName("George - Warm, Captivating Storyteller", "male, british"), choice.names["JBFqnCBsd6RMkjVDRZzb"])
+        assertEquals(JsonPrimitive("EXAVITQu4vr4xnSDxMaL"), choice.valueOf("EXAVITQu4vr4xnSDxMaL"))
+        // The row reads the voice's name, not its ID.
+        assertEquals(ConfigSummary.Text("George - Warm, Captivating Storyteller"), entry.summary())
+        // Search finds it among every setting with the library in.
+        assertTrue(entry in ConfigCatalog.search("elevenlabs live voice", liveSchema, values, voices = library))
+    }
+
+    @Test
+    fun aLiveVoiceTheListDoesntKnowShowsAsItIs() {
+        val id = config("""{"voice":{"elevenlabs_live":{"voice":"abc123notInTheLibrary"}}}""")
+        val beforeLoad = ConfigCatalog.entry("voice.elevenlabs_live.voice", liveSchema, id)!!
+        assertEquals(ConfigSummary.Text("abc123notInTheLibrary"), beforeLoad.summary())
+        // Still pickable, at the end of the list.
+        assertEquals("abc123notInTheLibrary", assertIs<ConfigControl.Choice>(beforeLoad.control).options.last())
+
+        val name = config("""{"voice":{"elevenlabs_live":{"voice":"brian"}}}""")
+        val withLibrary = ConfigCatalog.entry("voice.elevenlabs_live.voice", liveSchema, name, library)!!
+        assertEquals(ConfigSummary.Text("brian"), withLibrary.summary())
+        assertEquals(1, assertIs<ConfigControl.Choice>(withLibrary.control).options.count { it == "brian" })
+    }
+
     @Test
     fun withoutDropsOneKey() {
         val values = config("""{"tts":{"provider":"edge","openai":{"voice":"nova"}}}""")

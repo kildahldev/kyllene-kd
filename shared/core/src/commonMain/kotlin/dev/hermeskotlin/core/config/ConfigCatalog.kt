@@ -1,5 +1,6 @@
 package dev.hermeskotlin.core.config
 
+import dev.hermeskotlin.core.voice.ElevenLabsVoice
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -23,9 +24,14 @@ sealed interface ConfigControl {
         val other: Boolean = false,
         /** Options stored as numbers, booleans or null, by their text, so a pick saves `1` and not `"1"`. */
         val typed: Map<String, JsonPrimitive> = emptyMap(),
+        /** Options shown by a name of their own: a voice's ID by the voice's name. The option itself is what's saved. */
+        val names: Map<String, OptionName> = emptyMap(),
     ) : ConfigControl {
         /** What picking [option] saves. */
         fun valueOf(option: String): JsonPrimitive = typed[option] ?: JsonPrimitive(option)
+
+        /** What [option] is shown as. */
+        fun nameOf(option: String): String = names[option]?.name ?: option
     }
 
     data object Number : ConfigControl
@@ -40,6 +46,9 @@ sealed interface ConfigControl {
     /** Anything structured, written as JSON. */
     data object Json : ConfigControl
 }
+
+/** What an option is shown as, and a few words under it ("male, british"). */
+data class OptionName(val name: String, val detail: String? = null)
 
 /** One setting ready to show: its words, its value and how it's changed. */
 data class ConfigEntry(
@@ -113,6 +122,9 @@ object ConfigCatalog {
                 "voice.voice_chat_mode",
                 "voice.gpt_live.voice",
                 "voice.gpt_live.instructions",
+                ELEVENLABS_LIVE_VOICE,
+                "voice.elevenlabs_live.model",
+                "voice.elevenlabs_live.instructions",
                 "tts.provider",
                 "stt.enabled",
                 "stt.echo_transcripts",
@@ -200,13 +212,13 @@ object ConfigCatalog {
     /**
      * The settings [section] shows, with their current values. A curated key the schema doesn't describe still
      * shows when the config has it, its control guessed from the value, as Desktop does; Voice keeps only the
-     * picked provider's fields.
+     * picked provider's fields. [voices] is the ElevenLabs library, offered for [ELEVENLABS_LIVE_VOICE] once loaded.
      */
-    fun entries(section: ConfigSection, schema: ConfigSchema, values: JsonObject): List<ConfigEntry> {
+    fun entries(section: ConfigSection, schema: ConfigSchema, values: JsonObject, voices: List<ElevenLabsVoice> = emptyList()): List<ConfigEntry> {
         val keys = section.category?.let { category -> schema.fields.filterValues { it.category == category }.keys.toList() } ?: section.keys
         return keys
             .filter { section.id != "voice" || voiceFieldVisible(it, values) }
-            .mapNotNull { entry(it, schema, values) }
+            .mapNotNull { entry(it, schema, values, voices) }
     }
 
     /**
@@ -214,14 +226,20 @@ object ConfigCatalog {
      * curated keys it leaves out. Curated ones come first, in their sections' order. [shown] is each key's name as
      * the screen shows it, in the app's language, matched too.
      */
-    fun search(query: String, schema: ConfigSchema, values: JsonObject, shown: Map<String, String> = emptyMap()): List<ConfigEntry> {
+    fun search(
+        query: String,
+        schema: ConfigSchema,
+        values: JsonObject,
+        shown: Map<String, String> = emptyMap(),
+        voices: List<ElevenLabsVoice> = emptyList(),
+    ): List<ConfigEntry> {
         val words = query.trim().lowercase().split(Regex("\\s+")).filter(String::isNotEmpty)
         if (words.isEmpty()) return emptyList()
         val keys = (sections.flatMap { it.keys } + schema.fields.keys).distinct()
         // Matched on the words alone first: building an entry works out its choices, and there are hundreds.
         return keys.mapNotNull { key ->
             val haystack = listOfNotNull(key, label(key), shown[key], DESCRIPTIONS[key], schema.fields[key]?.description).joinToString(" ").lowercase()
-            if (words.all { it in haystack }) entry(key, schema, values) else null
+            if (words.all { it in haystack }) entry(key, schema, values, voices) else null
         }
     }
 
@@ -235,10 +253,10 @@ object ConfigCatalog {
     /** A parent path as a heading: `auxiliary.vision` reads "Auxiliary › Vision". */
     fun groupLabel(parent: String): String = parent.split('.').joinToString(" › ") { prettyName(it) }
 
-    fun entry(key: String, schema: ConfigSchema, values: JsonObject): ConfigEntry? {
+    fun entry(key: String, schema: ConfigSchema, values: JsonObject, voices: List<ElevenLabsVoice> = emptyList()): ConfigEntry? {
         val value = values.at(key)
         val field = schema.fields[key] ?: value?.takeIf { it !is JsonNull }?.let(::inferField) ?: return null
-        return ConfigEntry(key, label(key), description(key, field), value, control(key, field, value, values))
+        return ConfigEntry(key, label(key), description(key, field), value, control(key, field, value, values, voices))
     }
 
     /** Desktop's name for the field, or its last part made readable. */
@@ -255,10 +273,10 @@ object ConfigCatalog {
         return text.takeIf { it.isNotEmpty() && bare != normalize(label(key)) && bare != normalize(key) }
     }
 
-    private fun control(key: String, field: ConfigField, value: JsonElement?, values: JsonObject): ConfigControl {
+    private fun control(key: String, field: ConfigField, value: JsonElement?, values: JsonObject, voices: List<ElevenLabsVoice>): ConfigControl {
         if (key == "fallback_providers") return ConfigControl.Fallbacks
         if (field.type == "boolean") return ConfigControl.Toggle
-        val options = choices(key, field, values)
+        val options = if (key == ELEVENLABS_LIVE_VOICE) liveVoiceOptions(voices) else choices(key, field, values)
         if (options != null) {
             val current = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
             // A value set by hand that the list doesn't know stays pickable.
@@ -274,6 +292,7 @@ object ConfigCatalog {
                 searchable = field.searchable || withCurrent.size > 20,
                 other = key in FREE_INPUT,
                 typed = typed,
+                names = if (key == ELEVENLABS_LIVE_VOICE) voiceNames(voices) else emptyMap(),
             )
         }
         return when {
@@ -298,6 +317,13 @@ object ConfigCatalog {
         }
         return options
     }
+
+    /** The library's voices by ID, then the names ElevenLabs Realtime knows on its own, which work without a library. */
+    private fun liveVoiceOptions(voices: List<ElevenLabsVoice>): List<String> =
+        (voices.map { it.id } + ELEVENLABS_LIVE_NAMES).distinct()
+
+    private fun voiceNames(voices: List<ElevenLabsVoice>): Map<String, OptionName> =
+        voices.associate { it.id to OptionName(it.name, it.detail) }
 
     /**
      * Voice shows only the picked text-to-speech and speech-to-text provider's own fields, and no
@@ -369,9 +395,15 @@ object ConfigCatalog {
     private val BUILTIN_STT = setOf("local", "local_command", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra")
     private val OPENAI_TTS1_VOICES = setOf("alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer")
 
+    /** `voice.elevenlabs_live.voice`: a name ElevenLabs Realtime knows, or a voice ID from the library. */
+    const val ELEVENLABS_LIVE_VOICE = "voice.elevenlabs_live.voice"
+
+    /** The voice names ElevenLabs Realtime takes without a library; any other name is refused when the call starts. */
+    val ELEVENLABS_LIVE_NAMES = listOf("brian", "chris", "default", "george", "jessica", "liam", "lily", "matilda", "michael", "sarah", "will")
+
     /** Fields that take names off the list too: providers add voices and models faster than any list. */
     private val FREE_INPUT = setOf(
-        "tts.edge.voice", "voice.gpt_live.voice", "tts.openai.model", "tts.openai.voice", "tts.elevenlabs.voice_id",
+        "tts.edge.voice", "voice.gpt_live.voice", ELEVENLABS_LIVE_VOICE, "voice.elevenlabs_live.model", "tts.openai.model", "tts.openai.voice", "tts.elevenlabs.voice_id",
         "tts.elevenlabs.model_id", "stt.openai.model", "stt.groq.model", "stt.mistral.model", "stt.xai.model",
         "stt.deepinfra.model", "tts.gemini.model", "tts.gemini.voice", "tts.xai.voice_id", "tts.minimax.model",
         "tts.minimax.voice_id", "tts.mistral.model", "tts.mistral.voice_id", "tts.neutts.model", "tts.kittentts.model",
@@ -384,6 +416,7 @@ object ConfigCatalog {
         "code_execution.mode" to listOf("project", "strict"),
         "stt.provider" to listOf("local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"),
         "voice.voice_chat_mode" to listOf("chained", "gpt-live", "elevenlabs-live"),
+        "voice.elevenlabs_live.model" to listOf("eleven_realtime_v1_mini", "eleven_realtime_v1_max", "eleven_realtime_v1_1_mini"),
         "voice.gpt_live.voice" to listOf(
             "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
         ),
@@ -459,6 +492,9 @@ object ConfigCatalog {
         "voice.voice_chat_mode" to "Voice chat mode",
         "voice.gpt_live.voice" to "GPT-Live voice",
         "voice.gpt_live.instructions" to "GPT-Live persona",
+        ELEVENLABS_LIVE_VOICE to "ElevenLabs Live voice",
+        "voice.elevenlabs_live.model" to "ElevenLabs Live model",
+        "voice.elevenlabs_live.instructions" to "ElevenLabs Live persona",
         "voice.client_direct" to "Direct voice connection",
         "stt.enabled" to "Speech to text",
         "stt.echo_transcripts" to "Echo transcripts",
@@ -559,6 +595,9 @@ object ConfigCatalog {
         "voice.voice_chat_mode" to "chained: speech to text, Hermes, then text to speech with the providers below. gpt-live: one OpenAI voice model listens and talks, and hands each real request to Hermes. gpt-live needs an OpenAI key. elevenlabs-live: the same with ElevenLabs Realtime, on the Android app; it needs an ElevenLabs key on the gateway.",
         "voice.gpt_live.voice" to "Voice for GPT-Live. Custom voice IDs work too.",
         "voice.gpt_live.instructions" to "Extra sentences for the live voice (tone, pace, language). Hermes keeps its own system prompt.",
+        ELEVENLABS_LIVE_VOICE to "Voice for ElevenLabs Live calls: one of your ElevenLabs library or a built-in name. Used from the next call.",
+        "voice.elevenlabs_live.model" to "ElevenLabs Realtime model for live calls. Used from the next call.",
+        "voice.elevenlabs_live.instructions" to "Extra sentences for the ElevenLabs live voice (tone, pace, language). Hermes keeps its own system prompt.",
         "tts.xai.voice_id" to "xAI voice ID (like eve) or a custom one.",
         "tts.xai.language" to "Spoken language code (en, pt-BR…), or auto.",
         "tts.xai.speed" to "0.7 is slower, 1.0 normal, 1.5 faster.",

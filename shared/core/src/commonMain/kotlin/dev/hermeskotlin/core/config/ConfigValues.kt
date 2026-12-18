@@ -36,7 +36,9 @@ fun ConfigEntry.summary(): ConfigSummary {
         value is JsonArray -> joined(value.map { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() })
         value is JsonObject -> if (value.isEmpty()) ConfigSummary.None else ConfigSummary.Entries(value.size)
         value is JsonPrimitive && value.booleanOrNull != null -> if (value.booleanOrNull == true) ConfigSummary.On else ConfigSummary.Off
-        value is JsonPrimitive -> if (value.content.isEmpty()) ConfigSummary.NotSet else ConfigSummary.Text(value.content)
+        // A voice ID reads as the voice's name, once the list that names it is in.
+        value is JsonPrimitive -> if (value.content.isEmpty()) ConfigSummary.NotSet
+            else ConfigSummary.Text((control as? ConfigControl.Choice)?.nameOf(value.content) ?: value.content)
         else -> ConfigSummary.Text(value.toString())
     }
 }
