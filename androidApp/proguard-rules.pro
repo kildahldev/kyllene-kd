@@ -24,6 +24,13 @@
 # Its JNI glue too: JNI_OnLoad finds these by name, and renamed they abort the app as a call starts.
 -keep class org.jni_zero.** { *; }
 -dontwarn org.jni_zero.**
+# The ElevenLabs call's audio hooks (WebRtcRealtimeAudio.kt): native code calls process() and the rest on our
+# implementations of this interface, by name.
+-keepclassmembers class * implements org.webrtc.ExternalAudioProcessingFactory$AudioProcessing {
+    public void initialize(int, int);
+    public void reset(int);
+    public void process(int, int, java.nio.ByteBuffer);
+}
 
 # TeX environments expand through NewCommandMacro, loaded and invoked by name in MacroInfo.
 -keep class org.scilab.forge.jlatexmath.NewCommandMacro {
