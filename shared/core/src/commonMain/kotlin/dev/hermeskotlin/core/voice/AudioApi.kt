@@ -153,6 +153,17 @@ class AudioApi(private val client: HttpClient) {
     }.map { parseRealtimeGrant(it.body<JsonObject>()) ?: error("the gateway's session has no token, address or session") }
 
     /**
+     * The voices in the profile's ElevenLabs library, which Desktop offers for `tts.elevenlabs.voice_id`. The gateway
+     * asks ElevenLabs with its own key, which never reaches the phone. Not [ElevenLabsVoices.available] when it has no
+     * key or ElevenLabs refused it; a failure of ElevenLabs itself is an error (502).
+     */
+    suspend fun elevenLabsVoices(url: GatewayUrl, profile: String?): ApiResult<ElevenLabsVoices> = apiCall {
+        client.get(url.resolve("api/audio/elevenlabs/voices")) {
+            profile?.let { parameter("profile", it) }
+        }
+    }.map { parseElevenLabsVoices(it.body<JsonObject>()) }
+
+    /**
      * Tells the gateway a voice surface is active, so it warms the speech engine before the first
      * reply (a local model load would otherwise be dead air), and releases it after.
      */
