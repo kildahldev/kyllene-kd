@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -75,6 +76,7 @@ class VoiceCallService : Service() {
  * The service's foreground types: the microphone (Android 11+), and on Android 14+, where Telecom wants a call it
  * has to run in a phone-call service, also that one, when the app may manage its own calls.
  */
+@SuppressLint("InlinedApi") // Constants, inlined; [sdk] gates them.
 internal fun voiceCallTypes(sdk: Int, manageOwnCalls: Boolean): Int {
     if (sdk < Build.VERSION_CODES.R) return 0
     val call = if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && manageOwnCalls) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0

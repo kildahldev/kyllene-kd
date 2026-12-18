@@ -1,6 +1,7 @@
 package dev.hermeskotlin.core.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -39,6 +40,7 @@ class LiveCallTelecom(context: Context) {
     /** Registered once, on the first call; null when calls go without Telecom. */
     private val manager: CallsManager? by lazy { register() }
 
+    @SuppressLint("MissingPermission") // Checked first.
     private fun register(): CallsManager? {
         val pm = appContext.packageManager
         val telecom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -113,6 +115,7 @@ internal class TelecomLiveSession(
     @Volatile private var endpoints: List<CallEndpointCompat> = emptyList()
     private var startPicked = false
 
+    @SuppressLint("MissingPermission") // Only made once registration, which checks it, went through.
     fun start() {
         job = scope.launch {
             var added = false
