@@ -50,6 +50,10 @@ private fun echoes(words: List<String>, voice: List<String>): Boolean {
     return previous[voice.size] >= ECHO_SHARE * words.size
 }
 
+// Before the phrase lists below, which are built with them.
+private val APOSTROPHES = Regex("['\u2018\u2019\u02bc]")
+private val NOT_A_WORD = Regex("[^\\p{L}\\p{N}]+")
+
 /** Lower-case words, without punctuation; an apostrophe goes ("that's" is "thats"). */
 internal fun spokenWords(text: String): List<String> =
     text.lowercase().replace(APOSTROPHES, "").split(NOT_A_WORD).filter { it.isNotEmpty() }
@@ -92,6 +96,3 @@ private const val ECHO_MIN_WORDS = 3
 
 /** The share of an utterance's words, in order, that makes it the voice's own words heard back. */
 private const val ECHO_SHARE = 0.7
-
-private val APOSTROPHES = Regex("['\u2018\u2019\u02bc]")
-private val NOT_A_WORD = Regex("[^\\p{L}\\p{N}]+")

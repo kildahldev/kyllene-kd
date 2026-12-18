@@ -139,7 +139,7 @@ internal class ResponseTurns(
     fun responseDone(responseId: String, status: String = "completed") {
         if (userTurn == UserTurn.Answering && (answerResponseId.isEmpty() || responseId == answerResponseId)) userTurn = UserTurn.Idle
         val line = lineOf[responseId]
-        if (line != null) lastLine = responseId to line
+        if (line != null && status == "completed") lastLine = responseId to line
         // The line asked for just before the cut, said in full after all: it isn't said again.
         if (line != null && line === sayingHeld && status == "completed") held?.lines?.removeAll { it === line }
         if (line === sayingHeld) sayingHeld = null
@@ -198,11 +198,17 @@ internal class ResponseTurns(
         val keep = held ?: return null
         keep.transcriptWait?.invoke()
         keep.transcriptWait = null
+        // The server answers what was said on its own, right after its words come in: that reply starts first, so
+        // it isn't taken for the held line's.
+        if (slot == Slot.Free && userTurn == UserTurn.Idle && !userSpeaking) awaitUserAnswer()
         val what = interruptionOf(transcript, voiceSaid.toString())
         when (what) {
-            // Not a turn of the person's own: on it goes once it's quiet, after any reply the server makes to it. A
-            // hand-off in that reply still drops it, in case it was the person after all ("yeah" to a question).
-            Interruption.Nothing, Interruption.Echo -> if (!keep.judged) resume(continuing = false)
+            // A sound or a nod: on it goes once it's quiet, after any reply the server makes to it. A hand-off in that
+            // reply still drops it, in case the person meant something by it.
+            Interruption.Nothing -> if (!keep.judged) resume(continuing = false)
+            // The voice's own words heard back: the server's reply to them would answer itself, so it's cancelled
+            // and its hand-off not run, as for "continue".
+            Interruption.Echo -> if (!keep.judged) resume(continuing = true)
             // On it goes, as the answer to that: the server's own reply to it is cancelled, its hand-off not run.
             Interruption.Resume -> resume(continuing = true)
             Interruption.Stop -> {
@@ -225,7 +231,11 @@ internal class ResponseTurns(
                 if (held === keep && !keep.judged) resume(continuing = false)
             }
         }
-        // The server's answer to what the user just said comes first; only when none starts in time does our own work run.
+        awaitUserAnswer()
+    }
+
+    /** The server's answer to what the user just said comes first; only when none starts in time does our own work run. */
+    private fun awaitUserAnswer() {
         userTurn = UserTurn.Awaiting
         answerResponseId = ""
         settleTimer?.invoke()
