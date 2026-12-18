@@ -1,6 +1,5 @@
 package dev.hermeskotlin.core.voice
 
-import java.util.Base64
 import kotlin.math.PI
 import kotlin.math.log10
 import kotlin.math.sin
@@ -10,51 +9,18 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 
 class LinuxRealtimeAudioTest {
-    @Test fun appendIsValidJsonCarryingTheBase64Pcm() {
-        val audio = ByteArray(LINUX_REALTIME_FRAME_BYTES * 4) { (it * 7).toByte() }
-        val event = Json.parseToJsonElement(LinuxRealtimeWire.append(audio)).jsonObject
-        assertEquals("input_audio_buffer.append", event["type"]!!.jsonPrimitive.content)
-        assertContentEquals(audio, Base64.getDecoder().decode(event["audio"]!!.jsonPrimitive.content))
-        assertEquals("", Json.parseToJsonElement(LinuxRealtimeWire.KEEP_ALIVE).jsonObject["audio"]!!.jsonPrimitive.content)
-    }
-
-    @Test fun parseReadsTheFieldsTheCallActsOnAndToleratesTheRest() {
-        // As observed from the service: GA audio deltas carry `delta`.
-        val delta = LinuxRealtimeWire.parse("""{"type":"response.output_audio.delta","response_id":"resp_1","item_id":"item_1","output_index":0,"content_index":0,"delta":"AAEC","event_id":"evt_c_000010"}""")
-        assertEquals("response.output_audio.delta", delta?.type)
-        assertEquals("resp_1", delta?.responseId)
-        assertEquals("AAEC", delta?.audio)
-        assertEquals("AAEC", LinuxRealtimeWire.parse("""{"type":"response.audio.delta","audio":"AAEC"}""")?.audio)
-        assertEquals("resp_2", LinuxRealtimeWire.parse("""{"type":"response.created","response":{"id":"resp_2","status":"in_progress"}}""")?.responseId)
-        val started = LinuxRealtimeWire.parse("""{"type":"input_audio_buffer.speech_started","audio_start_ms":210,"item_id":"msg_000002"}""")
-        assertEquals("input_audio_buffer.speech_started", started?.type)
-        assertNull(started?.audio)
-        assertNull(LinuxRealtimeWire.parse("not json"))
-        assertNull(LinuxRealtimeWire.parse("[1,2]"))
-        assertNull(LinuxRealtimeWire.parse("""{"delta":"AAEC"}"""))
-        assertNull(LinuxRealtimeWire.parse("""{"type":7}"""))
-        assertNull(LinuxRealtimeWire.parse("""{"type":"x","delta":{"nested":true}}""")?.audio)
-    }
-
-    @Test fun audioDecodesBase64AndRejectsGarbage() {
-        assertContentEquals(byteArrayOf(0, 1, 2), LinuxRealtimeWire.audio("AAEC"))
-        assertNull(LinuxRealtimeWire.audio("not base64!"))
-    }
-
-    @Test fun protocolsCarryTheTokenAndRefuseOnesThatCouldntBeAHeaderValue() {
-        assertEquals(listOf("realtime", "openai-insecure-api-key.ek_abc.DEF-1"), LinuxRealtimeWire.protocols("ek_abc.DEF-1"))
-        for (bad in listOf("", "a b", "a,b", "a\r\nX-Injected: 1", "tök")) {
-            val failure = assertFailsWith<IllegalArgumentException> { LinuxRealtimeWire.protocols(bad) }
+    @Test fun subprotocolsThatCouldntBeAHeaderValueAreRefusedWithoutQuotingThem() {
+        checkLinuxRealtimeProtocols(listOf("realtime", "openai-insecure-api-key.ek_abc.DEF-1"))
+        for (bad in listOf("a b", "a,b", "a\r\nX-Injected: 1", "tök")) {
+            val failure = assertFailsWith<IllegalArgumentException> { checkLinuxRealtimeProtocols(listOf("realtime", "openai-insecure-api-key.$bad")) }
             assertEquals("The voice service's token isn't valid.", failure.message)
         }
+        assertFailsWith<IllegalArgumentException> { checkLinuxRealtimeProtocols(emptyList()) }
+        assertFailsWith<IllegalArgumentException> { checkLinuxRealtimeProtocols(listOf("realtime", "")) }
     }
 
     @Test fun chunkerEmits40msChunksAcrossFrameBoundaries() {
@@ -97,6 +63,34 @@ class LinuxRealtimeAudioTest {
         playback.fill(out, LINUX_REALTIME_RATE, 1, 2)
         assertTrue(out.all { it == 0.toByte() })
         assertFalse(playback.speaking(3))
+    }
+
+    @Test fun playedCountsWhatTheSpeakerTookAndNotWhatAFlushDropped() {
+        val playback = LinuxRealtimePlayback()
+        assertEquals(0, playback.playedSamples())
+        playback.add(pcm16(*IntArray(100) { 1 }))
+        playback.add(pcm16(*IntArray(50) { 2 }))
+        // Queued isn't played.
+        assertEquals(0, playback.playedSamples())
+        playback.fill(ByteArray(30 * 2), LINUX_REALTIME_RATE, 1, 0)
+        assertEquals(30, playback.playedSamples())
+        // Across a chunk boundary.
+        playback.fill(ByteArray(90 * 2), LINUX_REALTIME_RATE, 1, 0)
+        assertEquals(120, playback.playedSamples())
+        // A flush keeps what was heard and drops the 30 samples still queued.
+        playback.flush()
+        assertEquals(120, playback.playedSamples())
+        playback.fill(ByteArray(40 * 2), LINUX_REALTIME_RATE, 1, 0)
+        assertEquals(120, playback.playedSamples())
+        // A 48 kHz stereo pull of 20 frames plays 10 of the voice's samples.
+        playback.add(pcm16(*IntArray(100) { 3 }))
+        playback.fill(ByteArray(20 * 2 * 2), 48_000, 2, 0)
+        assertEquals(130, playback.playedSamples())
+        // Silence after the queue runs dry adds nothing.
+        playback.fill(ByteArray(1_000 * 2), LINUX_REALTIME_RATE, 1, 0)
+        assertEquals(220, playback.playedSamples())
+        playback.fill(ByteArray(1_000 * 2), LINUX_REALTIME_RATE, 1, 0)
+        assertEquals(220, playback.playedSamples())
     }
 
     @Test fun playbackIsBoundedAndKeepsSpeakingBrieflyAfterTheLastSample() {

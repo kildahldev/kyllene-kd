@@ -98,6 +98,8 @@ internal class LinuxRealtimePlayback(private val maxSamples: Int = LINUX_REALTIM
     private var playing: ShortArray? = null
     private var position = 0.0
     private var queued = 0
+    /** Samples of chunks played to the end, or as far as a flush let them. */
+    private var played = 0L
     // A delta can end mid-sample; its first byte waits for the next one.
     private var carry = -1
     private var soundAt: Long? = null
@@ -116,6 +118,7 @@ internal class LinuxRealtimePlayback(private val maxSamples: Int = LINUX_REALTIM
 
     /** Drops everything queued at once; the speaker plays silence from its next pull. */
     @Synchronized fun flush() {
+        played += playingSamples()
         chunks.clear()
         playing = null
         position = 0.0
@@ -147,6 +150,12 @@ internal class LinuxRealtimePlayback(private val maxSamples: Int = LINUX_REALTIM
     @Synchronized fun speaking(now: Long, holdMs: Long = 300): Boolean =
         playing != null || chunks.isNotEmpty() || soundAt?.let { now - it in 0 until holdMs } == true
 
+    /** 24 kHz samples handed to the speaker since this began; what a flush dropped unplayed doesn't count. */
+    @Synchronized fun playedSamples(): Long = played + playingSamples()
+
+    /** How far into the chunk being played the speaker is. */
+    private fun playingSamples(): Int = playing?.let { minOf(position.toInt(), it.size) } ?: 0
+
     /** Steps through the queue at the speaker's rate, interpolating between neighbouring samples. */
     private fun next(step: Double): Int? {
         while (true) {
@@ -162,6 +171,7 @@ internal class LinuxRealtimePlayback(private val maxSamples: Int = LINUX_REALTIM
                 }
                 position -= pcm.size
                 queued -= pcm.size
+                played += pcm.size
                 playing = null
             }
             playing = chunks.removeFirstOrNull() ?: return null
@@ -169,7 +179,7 @@ internal class LinuxRealtimePlayback(private val maxSamples: Int = LINUX_REALTIM
     }
 }
 
-/** Gathers realtime audio into append-sized chunks. Used on the microphone's thread only. */
+/** Gathers the microphone's 10 ms frames into 40 ms chunks, one append each. Used on the microphone's thread only. */
 internal class LinuxRealtimeChunker(private val chunkBytes: Int = LINUX_REALTIME_FRAME_BYTES * 4) {
     private val buffer = ByteArray(chunkBytes)
     private var size = 0
