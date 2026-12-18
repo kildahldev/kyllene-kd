@@ -107,12 +107,13 @@ class AndroidLiveCall(context: Context, telecom: LiveCallTelecom? = null) : Live
                 override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> routing.connected()
+                        // Not when it's this side closing the call (close()).
                         PeerConnection.PeerConnectionState.FAILED -> {
-                            failed = true
+                            if (!closed) failed = true
                             incoming.close()
                         }
                         PeerConnection.PeerConnectionState.CLOSED -> {
-                            dropped = true
+                            if (!closed) dropped = true
                             incoming.close()
                         }
                         else -> Unit
@@ -143,6 +144,8 @@ class AndroidLiveCall(context: Context, telecom: LiveCallTelecom? = null) : Live
         audioSource = source
         val track = factory.createAudioTrack("mic", source)
         audioTrack = track
+        // Muted already, in Herald or from Telecom, before the microphone was there.
+        applyMute()
         peer.addTrack(track, listOf("mic"))
 
         // Before the offer, so the offer carries the channel.
@@ -156,7 +159,7 @@ class AndroidLiveCall(context: Context, telecom: LiveCallTelecom? = null) : Live
 
             override fun onStateChange() {
                 if (channel.state() == DataChannel.State.CLOSED) {
-                    dropped = true
+                    if (!closed) dropped = true
                     incoming.close()
                 }
             }

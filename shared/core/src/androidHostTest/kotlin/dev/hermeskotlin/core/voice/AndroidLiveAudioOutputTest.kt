@@ -99,6 +99,31 @@ class AndroidLiveAudioOutputTest {
         aidCall.close()
     }
 
+    @Test
+    fun withoutTelecomACallIsRoutedDirectlyAsBefore() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val speaker = device(21, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val earpiece = device(22, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+        val audio = shadowOf(manager)
+        audio.setOutputDevices(listOf(speaker, earpiece))
+        audio.setAvailableCommunicationDevices(listOf(speaker, earpiece))
+        // Robolectric grants no MANAGE_OWN_CALLS (nor has Telecom): the call goes exactly as without Telecom.
+        val telecom = LiveCallTelecom(context)
+        val call = AndroidLiveCall(context, telecom)
+        call.routeAudio()
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+        assertEquals(speaker, manager.communicationDevice)
+        val output = assertNotNull(call.audioOutput)
+        assertEquals(speaker.id, output.state.value.selectedId)
+        assertTrue(output.select(earpiece.id))
+        assertEquals(earpiece, manager.communicationDevice)
+        call.close()
+        assertTrue(output.state.value.routes.isEmpty())
+        assertNull(manager.communicationDevice)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
     private fun device(id: Int, type: Int, productName: String? = null) =
         AudioDeviceInfoBuilder.newBuilder().setType(type).build().also { device ->
             val port = ReflectionHelpers.getField<Any>(device, "mPort")
