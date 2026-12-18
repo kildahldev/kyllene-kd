@@ -1,3 +1,32 @@
+# kyllene-kd
+
+An opinionated fork of [Kyllene](https://github.com/Giton22/kyllene), the open-source Android and desktop app for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It adds ElevenLabs Realtime as a live voice and changes how a live call behaves. Everything else is upstream Kyllene; its README follows below.
+
+Based on Kyllene v0.22.0. MIT licensed, like upstream.
+
+## What's different
+
+- **ElevenLabs Realtime live calls.** Upstream's live call only speaks OpenAI's GPT-Live. This fork adds a second live engine, on Android and on the Linux desktop: a WebSocket call that hands requests to Hermes with the gateway's `ask_hermes`, `steer_hermes` and `cancel_hermes` tools and speaks Hermes' answer.
+- **Echo cancelling on the ElevenLabs call.** Android runs the call's audio through WebRTC's software echo canceller, with the phone's own canceller as the fallback. The desktop uses WebRTC's audio processing too.
+- **An interrupted answer is kept.** When the voice is cut off by noise, echo or a short interjection, the rest of Hermes' answer is held and resumes by itself, or when you say "continue". A new request, or "stop", drops it.
+- **The voice knows what Hermes is doing.** Silent status notes tell it which model the chat uses, whether Hermes is thinking or running a tool, how long the task has run, and when it finished, failed or was stopped, so "how is it going?" gets a true answer.
+- **Pick and preview the voice.** Config › Voice lists the voices in your ElevenLabs library, each with a short spoken sample, plus the model and persona settings.
+
+## What it needs
+
+- A Hermes Agent gateway that has the `elevenlabs-live` voice engine, with `ELEVENLABS_API_KEY` set on the gateway and `voice.voice_chat_mode: elevenlabs-live` in its config. The key stays on the gateway; the app only receives a short-lived session token.
+- `voice.elevenlabs_live.model: eleven_realtime_v1_max` is recommended. In scripted test calls the Mini model rarely handed requests to Hermes.
+
+## Status
+
+A personal fork. The changes pass the project's unit tests, and the Android call has been used on one phone. The desktop call, the resume behaviour and the status notes have not been checked on real calls yet. Expect rough edges.
+
+## Build
+
+As upstream (see [Development](#development)). `./gradlew :androidApp:assembleFullDev` builds "Kyllene Dev", which installs beside the upstream app.
+
+---
+
 <div align="center">
 
 <img src="docs/logo.svg" alt="" width="96" height="96">
