@@ -153,6 +153,8 @@ class VoiceController(
     private val deviceLock: DeviceLock = DeviceLock.None,
     /** Holds Read aloud up while Herald is out of sight; without it, leaving the app stops the reading. */
     private val readAloudKeepAlive: ReadAloudKeepAlive? = null,
+    /** A live call's clock in milliseconds, for how long a task has run; tests pass their virtual one. */
+    private val liveClock: (() -> Long)? = null,
     private val liveCalls: LiveCalls? = null,
 ) {
     private val _chat = MutableStateFlow(VoiceChatState())
@@ -421,7 +423,7 @@ class VoiceController(
     ): Boolean {
         val call = calls.create() ?: return false
         _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
-        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult)
+        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, clock = liveClock ?: monotonicClock())
         return runLive(conversation) {
             call.connect { offer ->
                 when (val answer = audio.startVoiceLive(gateway, offer, conversation.history(), profile)) {
@@ -445,7 +447,7 @@ class VoiceController(
         // Its loop runs under this chat, and ends with the call.
         val call = RealtimeLiveSession(device, CoroutineScope(currentCoroutineContext()))
         _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
-        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, handOff = true)
+        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, handOff = true, clock = liveClock ?: monotonicClock())
         return runLive(conversation) {
             when (val grant = audio.startRealtimeLive(gateway, LiveEngines.ELEVENLABS_LIVE, conversation.history(), profile)) {
                 // A call the agent placed opens with why instead of the greeting.

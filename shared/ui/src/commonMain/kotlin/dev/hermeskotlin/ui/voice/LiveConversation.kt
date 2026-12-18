@@ -38,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 import dev.hermeskotlin.ui.resources.*
 import org.jetbrains.compose.resources.getString
 
@@ -64,6 +65,8 @@ internal class LiveConversation(
      * word, so what Herald itself has it say goes as an instruction it answers in its own words.
      */
     private val handOff: Boolean = false,
+    /** Milliseconds on a monotonic clock: how long a task has run, and the status notes' spacing. */
+    private val clock: () -> Long = monotonicClock(),
 ) {
     private val transcript = ArrayList<LiveFragment>()
     private var eventSeq = 0
@@ -312,6 +315,8 @@ internal class LiveConversation(
     /** `cancel_hermes`: the running turn stops, and nothing more of its answer is said. */
     private fun CoroutineScope.cancelTask() {
         val running = session.state.value.running
+        // Asked how it's going after this, the voice knows it's off, not still running.
+        if (running || delegation?.isActive == true) send(LiveCommands.thinking(nextId("think"), delegationId, TaskStatusNotes.STOPPED))
         delegation?.cancel()
         delegationId = null
         state.update { it.copy(working = null) }
@@ -349,6 +354,7 @@ internal class LiveConversation(
 
     /** Sends the request to Hermes and feeds the reply to the voice as it streams. */
     private suspend fun answer(id: String, prompt: String, context: String) {
+        val requestedAt = clock()
         val sent = session.stopAndSubmit(prompt, voiceLive = VoiceLiveTurn(context)).outcome
         if (sent != SendOutcome.Sent) {
             speak(id, getString(Res.string.voice_said_unreachable))
@@ -361,50 +367,96 @@ internal class LiveConversation(
         // A prompt queued behind a turn that wouldn't stop: that turn isn't its answer. Its own turn starts
         // once that one ends, or the prompt was dropped (a Stop in the chat drops the queue).
         if (queued(session.state.value)) {
+            send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.QUEUED))
             session.state.first { !queued(it) || !it.running }
             withTimeoutOrNull(TURN_START_MS) { session.state.first { !queued(it) } }
             val chat = session.state.value
             when {
-                queued(chat) -> return send(LiveCommands.thinking(nextId("think"), id, "That request is still waiting in Hermes's queue."))
-                chat.messages.none { it.key == askedKey } -> return send(LiveCommands.thinking(nextId("think"), id, "That request was dropped before Hermes ran it."))
+                queued(chat) -> return send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.STILL_QUEUED))
+                chat.messages.none { it.key == askedKey } -> return send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.DROPPED))
             }
         }
         withTimeoutOrNull(TURN_START_MS) { session.state.first { it.running } }
-        relayTurn(id, askedKey)
+        relayTurn(id, askedKey, requestedAt = requestedAt)
     }
 
     /**
      * Feeds the voice the replies to the prompt [askedKey] as they stream, until its turn ends. [alreadySaid] is
      * what of each reply was there before, not to be said again.
+     *
+     * Meanwhile the voice gets quiet status notes ([TaskStatusNotes]) from what the chat shows of the turn, to answer
+     * "how is it going?" from: that it started, then what Hermes does each time that changed, at most one per
+     * [STATUS_NOTE_MIN_INTERVAL_MS], and how it ended. A note never makes the voice speak.
      */
-    private suspend fun relayTurn(id: String?, askedKey: String?, alreadySaid: List<String> = emptyList()) {
+    private suspend fun relayTurn(
+        id: String?,
+        askedKey: String?,
+        alreadySaid: List<String> = emptyList(),
+        requestedAt: Long = clock(),
+        /** The voice was already told this turn started (it goes on after an answer). */
+        startTold: Boolean = false,
+    ): Unit = coroutineScope {
         fun asked(chat: ChatState) = chat.messages.indexOfFirst { it.key == askedKey }.takeIf { it >= 0 }
             ?: chat.messages.indexOfLast { it is ChatMessage.User }
+        fun replies(chat: ChatState): List<ChatMessage.Assistant> {
+            val asked = asked(chat)
+            return if (asked < 0) emptyList() else chat.messages.drop(asked + 1).filterIsInstance<ChatMessage.Assistant>()
+        }
         // The markdown spoken so far of each reply of the turn, in order. A reply reloaded from history that
         // no longer starts with it counts as spoken, so nothing is said twice.
         val spoken = alreadySaid.toMutableList()
         var spokeAny = false
         var tool: String? = null
-        session.state.first { chat ->
-            val asked = asked(chat)
-            val replies = if (asked < 0) emptyList() else chat.messages.drop(asked + 1).filterIsInstance<ChatMessage.Assistant>()
-            val running = replies.lastOrNull()?.tools?.lastOrNull { it.running }?.let { it.detail ?: it.name }
-            // The chip follows the tool running now, and goes once it's done.
-            if (running != tool) {
-                tool = running
-                state.update { it.copy(working = running) }
-                if (running != null) send(LiveCommands.thinking(nextId("think"), id, "Hermes is working: $running. Not done yet."))
+        // The quiet notes, beside the reply: the start once, then what Hermes does whenever it changed, spaced out.
+        val reporter = launch {
+            if (!session.state.value.running) return@launch
+            // GPT-Live drops its own spoken acknowledgement on any note: the first waits for it to start.
+            if (!handOff) delay(GPT_LIVE_NOTE_HOLD_MS - (clock() - requestedAt))
+            var told: TaskProgress? = null
+            if (!startTold) {
+                val chat = session.state.value
+                if (!chat.running) return@launch
+                send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.started(chat.model)))
+                // The start says Hermes is at it: that it's thinking, with nothing else new, would only repeat it.
+                told = NOTHING_YET
             }
-            replies.forEachIndexed { i, reply ->
-                val before = spoken.getOrNull(i).orEmpty()
-                val from = if (reply.text.startsWith(before)) before.length else reply.text.length
-                // A reply still streaming goes a whole sentence at a time; a finished one goes to its end.
-                val end = maxOf(from, if (reply.streaming && chat.running) speakableCut(reply.text) else reply.text.length)
-                if (end > from) spokeAny = speak(id, reply.text.substring(from, end)) || spokeAny
-                if (i < spoken.size) spoken[i] = reply.text.substring(0, end) else spoken += reply.text.substring(0, end)
+            while (true) {
+                if (told != null) delay(STATUS_NOTE_MIN_INTERVAL_MS)
+                var progress = told
+                val chat = session.state.first { chat ->
+                    progress = taskProgress(chat, replies(chat))
+                    !chat.running || progress != told
+                }
+                if (!chat.running) return@launch
+                send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.working(progress!!, clock() - requestedAt)))
+                told = progress
             }
-            if (!chat.running && !spokeAny) send(LiveCommands.thinking(nextId("think"), id, "Hermes finished that request without a spoken result."))
-            !chat.running
+        }
+        try {
+            session.state.first { chat ->
+                val replies = replies(chat)
+                val running = replies.lastOrNull()?.tools?.lastOrNull { it.running }?.let { it.detail ?: it.name }
+                // The chip follows the tool running now, and goes once it's done.
+                if (running != tool) {
+                    tool = running
+                    state.update { it.copy(working = running) }
+                }
+                replies.forEachIndexed { i, reply ->
+                    val before = spoken.getOrNull(i).orEmpty()
+                    val from = if (reply.text.startsWith(before)) before.length else reply.text.length
+                    // A reply still streaming goes a whole sentence at a time; a finished one goes to its end.
+                    val end = maxOf(from, if (reply.streaming && chat.running) speakableCut(reply.text) else reply.text.length)
+                    if (end > from) spokeAny = speak(id, reply.text.substring(from, end)) || spokeAny
+                    if (i < spoken.size) spoken[i] = reply.text.substring(0, end) else spoken += reply.text.substring(0, end)
+                }
+                if (!chat.running) {
+                    reporter.cancel()
+                    send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.ended(chat, replies, spokeAny)))
+                }
+                !chat.running
+            }
+        } finally {
+            reporter.cancel()
         }
     }
 
@@ -546,13 +598,13 @@ internal class LiveConversation(
             state.update { it.copy(error = session.state.value.error ?: getString(Res.string.voice_error_send_answer)) }
             return
         }
-        send(LiveCommands.thinking(nextId("think"), id, "Hermes has the answer and carries on."))
+        send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.ANSWERED))
         // A turn no request of this call started (the one that rang): what it says next goes to the voice too.
         if (delegation?.isActive == true) return
         delegationId = id
         delegation = currentCoroutineContext().job
         try {
-            relayTurn(id, askedKey, before)
+            relayTurn(id, askedKey, before, startTold = true)
         } finally {
             if (delegationId == id) {
                 delegationId = null
@@ -623,4 +675,10 @@ internal class LiveConversation(
         const val ASKING_INSTRUCTIONS = "When Hermes needs an answer from the user (an approval or a question), ask it in your own " +
             "words with every option it offers, then hand the user's reply over to Hermes as it is, without answering for them."
     }
+}
+
+/** Milliseconds since it was made, on the monotonic clock. */
+internal fun monotonicClock(): () -> Long {
+    val start = TimeSource.Monotonic.markNow()
+    return { start.elapsedNow().inWholeMilliseconds }
 }

@@ -193,10 +193,19 @@ class RealtimeConversationTest {
 
         device.server.send("""{"type":"response.done","response":{"id":"r1","status":"completed","output":[]}}""")
         socket.event("message.start")
+        // The voice is told at once that Hermes started: no hold, since this voice has no acknowledgement of its own to cancel.
+        device.sent.first { device.notes().any { "[Task status]" in it } }
+        assertEquals(
+            listOf("<system>[Task status] ${TaskStatusNotes.started(null)}</system>"),
+            device.notes().filter { "[Task status]" in it },
+        )
         socket.event("message.delta", """{"text":"It's **sunny** and 34 degrees. "}""")
         socket.event("message.complete", """{"text":"It's **sunny** and 34 degrees.","status":"complete"}""")
         device.sent.first { sent -> sent.any { it["type"]?.jsonPrimitive?.contentOrNull == "response.create" } }
+        device.sent.first { device.notes().any { TaskStatusNotes.FINISHED in it } }
         assertEquals(listOf("<system>Say this to the user now, word for word, then stop: It's sunny and 34 degrees.</system>"), device.notes().filter { "Say this" in it })
+        // A status note is context only: the one response asked for is the answer's.
+        assertEquals(1, device.sent.value.count { it["type"]?.jsonPrimitive?.contentOrNull == "response.create" })
 
         voice.stopChat()
         voice.chat.first { it.phase == VoicePhase.Off }

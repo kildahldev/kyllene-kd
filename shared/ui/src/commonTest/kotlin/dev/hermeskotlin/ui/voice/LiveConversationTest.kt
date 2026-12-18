@@ -303,7 +303,6 @@ class LiveConversationTest {
         // A whole sentence goes to the voice while the reply is still streaming.
         call.sent.first { sent -> sent.any { it["type"]?.jsonPrimitive?.contentOrNull == "session.commentary.append" } }
         assertEquals(listOf("It's sunny and 34 degrees."), call.said("session.commentary.append"))
-        assertEquals(listOf("Hermes is working: weather Chicago. Not done yet."), call.said("session.thinking.append"))
         assertEquals("weather Chicago", voice.chat.value.working)
         // The chip goes once the tool is done, while the reply still streams.
         socket.event("tool.complete", """{"tool_id":"t1"}""")
@@ -314,6 +313,8 @@ class LiveConversationTest {
         call.sent.first { sent -> sent.count { it["type"]?.jsonPrimitive?.contentOrNull == "session.commentary.append" } == 2 }
         assertEquals(listOf("It's sunny and 34 degrees.", "Light wind"), call.said("session.commentary.append"))
         assertTrue(call.sent.value.filter { it["type"]?.jsonPrimitive?.contentOrNull == "session.commentary.append" }.all { it["delegation_id"]!!.jsonPrimitive.content == "d1" })
+        // The voice is told it's over, so "how's it going?" isn't answered from an old status.
+        call.sent.first { TaskStatusNotes.FINISHED in call.said("session.thinking.append") }
         voice.chat.first { it.phase == VoicePhase.Listening }
 
         voice.stopChat()
@@ -397,7 +398,12 @@ class LiveConversationTest {
     }
 
     /** A live call whose request d1 started a turn that is now running. */
-    private suspend fun TestScope.callWithATurn(lock: DeviceLock = DeviceLock.None): Queued {
+    private suspend fun TestScope.callWithATurn(
+        clock: (() -> Long)? = null,
+        /** The model the gateway says the chat is set to, once the turn is on its way. */
+        model: String? = null,
+        lock: DeviceLock = DeviceLock.None,
+    ): Queued {
         val client = http("gpt-live", mutableListOf())
         val socket = Socket()
         val connection = GatewayConnection(AuthApi(client, PersistentCookiesStorage(InMemoryKeyValueStore())), { _, _ -> socket }, backgroundScope)
@@ -406,13 +412,14 @@ class LiveConversationTest {
         val session = ChatSession(gateway, null, null, connection, SessionsApi(client), backgroundScope)
         session.start()
         val call = FakeCall()
-        val voice = VoiceController(AudioApi(client), NoRecorder, Silent, backgroundScope, backgroundScope, deviceLock = lock) { call }
+        val voice = VoiceController(AudioApi(client), NoRecorder, Silent, backgroundScope, backgroundScope, deviceLock = lock, liveClock = clock) { call }
         voice.startChat(session, gateway, null)
         voice.chat.first { it.live && it.phase == VoicePhase.Listening }
         call.receive("""{"type":"session.started","session":{"id":"live-1"}}""")
         call.receive("""{"type":"session.input_transcript.delta","delta":"Clean the build","start_ms":0,"end_ms":900}""")
         call.receive("""{"type":"session.delegation.created","delegation":{"id":"d1"}}""")
         socket.submits.first { it.size == 1 }
+        if (model != null) socket.event("session.info", """{"model":"$model"}""")
         socket.event("message.start")
         session.state.first { it.running }
         return Queued(socket, session, call, voice)
@@ -849,16 +856,16 @@ class LiveConversationTest {
         val queued = queuedBehindATurn()
         val (socket, session, call, voice) = queued
 
-        // The old turn ends; it isn't d2's answer, and d2 doesn't give up on it.
+        // The old turn ends; it isn't d2's answer, and d2 doesn't give up on it: the voice only knows it waits.
         socket.event("message.complete", """{"text":"Reading the old logs. Nothing new.","status":"complete"}""")
         session.state.first { !it.running }
-        assertTrue(queued.toD2().isEmpty())
+        assertEquals(listOf(TaskStatusNotes.QUEUED), queued.toD2().map { it["content"]!!.jsonPrimitive.content })
 
         socket.event("message.start")
         socket.event("message.complete", """{"text":"The disk is 40% full.","status":"complete"}""")
-        call.sent.first { queued.toD2().isNotEmpty() }
-        assertEquals(listOf("session.commentary.append"), queued.toD2().map { it["type"]!!.jsonPrimitive.content })
-        assertEquals("The disk is 40% full.", queued.toD2().single()["content"]!!.jsonPrimitive.content)
+        call.sent.first { queued.toD2().any { it["type"]!!.jsonPrimitive.content == "session.commentary.append" } }
+        assertEquals(listOf("The disk is 40% full."), call.said("session.commentary.append").filter { "disk" in it })
+        assertEquals(1, queued.toD2().count { it["type"]!!.jsonPrimitive.content == "session.commentary.append" })
         voice.stopChat()
     }
 
@@ -868,8 +875,8 @@ class LiveConversationTest {
         // Stop in the chat drops the queue, then the old turn ends.
         queued.session.interrupt()
         queued.socket.event("message.complete", """{"text":"Reading the old logs.","status":"interrupted"}""")
-        queued.call.sent.first { queued.toD2().isNotEmpty() }
-        assertEquals(listOf("That request was dropped before Hermes ran it."), queued.toD2().map { it["content"]!!.jsonPrimitive.content })
+        queued.call.sent.first { queued.toD2().size >= 2 }
+        assertEquals(listOf(TaskStatusNotes.QUEUED, TaskStatusNotes.DROPPED), queued.toD2().map { it["content"]!!.jsonPrimitive.content })
         queued.voice.stopChat()
     }
 
@@ -1049,5 +1056,73 @@ class LiveConversationTest {
         voice.onBackground()
         voice.chat.first { it.phase == VoicePhase.Off }
         assertTrue(call.closed)
+    }
+
+    /** The quiet status notes of a delegated turn, by the call's clock: what they say, and how seldom they go. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun statusNotesFollowTheTurnAtMostOnceInAWhileAndSayHowItEnded() = runTest {
+        val (socket, _, call, voice) = callWithATurn(clock = { testScheduler.currentTime }, model = "test-model-7")
+        fun notes() = call.said("session.thinking.append")
+        runCurrent()
+        // GPT-Live's own spoken acknowledgement goes first: any note would cancel it.
+        assertTrue(notes().isEmpty(), notes().toString())
+        advanceTimeBy(GPT_LIVE_NOTE_HOLD_MS); runCurrent()
+        assertEquals(listOf(TaskStatusNotes.started("test-model-7")), notes())
+
+        // A tool starting right after is news, but waits out the interval.
+        socket.event("tool.start", """{"tool_id":"t1","name":"web_search","context":"weather Chicago"}""")
+        runCurrent()
+        assertEquals(1, notes().size)
+        advanceTimeBy(STATUS_NOTE_MIN_INTERVAL_MS); runCurrent()
+        assertEquals(2, notes().size, notes().toString())
+        assertTrue(notes()[1].startsWith("Status (do not read out): Hermes is running a tool (Searching the web: weather Chicago), "), notes()[1])
+
+        // Several changes within one interval make one note, of how things stand then.
+        socket.event("tool.complete", """{"tool_id":"t1"}""")
+        runCurrent()
+        socket.event("tool.start", """{"tool_id":"t2","name":"terminal","context":"df -h"}""")
+        runCurrent()
+        assertEquals(2, notes().size)
+        advanceTimeBy(STATUS_NOTE_MIN_INTERVAL_MS); runCurrent()
+        assertEquals(3, notes().size, notes().toString())
+        assertTrue("Running a command: df -h" in notes()[2] && "1 tool step taken so far" in notes()[2], notes()[2])
+
+        // Nothing new: nothing more, however long it runs.
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(3, notes().size)
+
+        // Between tools Hermes thinks; the time it has run is the call's, since the request.
+        socket.event("tool.complete", """{"tool_id":"t2"}""")
+        runCurrent()
+        assertEquals(4, notes().size, notes().toString())
+        assertTrue(notes()[3].contains("Hermes is thinking, with no tool running, 1 min ") && "2 tool steps taken so far" in notes()[3], notes()[3])
+
+        socket.event("message.complete", """{"text":"The disk is 40% full.","status":"complete"}""")
+        runCurrent()
+        assertEquals(TaskStatusNotes.FINISHED, notes().last())
+        assertEquals(5, notes().size)
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(5, notes().size)
+        // None of it was asked to be said.
+        assertEquals(listOf("The disk is 40% full."), call.said("session.commentary.append"))
+        voice.stopChat()
+    }
+
+    @Test
+    fun aTurnThatFailsOrIsStoppedSaysSoInsteadOfFinished() = runTest {
+        val failing = callWithATurn()
+        failing.socket.event("message.complete", """{"text":"","status":"error","error":"Provider overloaded"}""")
+        failing.call.sent.first { sent -> sent.any { it["content"]?.jsonPrimitive?.contentOrNull?.contains("failed") == true } }
+        assertEquals(TaskStatusNotes.failed("Provider overloaded"), failing.call.said("session.thinking.append").last())
+        failing.voice.stopChat()
+
+        val stopped = callWithATurn()
+        stopped.call.receive("""{"type":"session.delegation.created","delegation":{"id":"d2","action":"cancel"}}""")
+        stopped.call.sent.first { TaskStatusNotes.STOPPED in stopped.call.said("session.thinking.append") }
+        assertEquals(TaskStatusNotes.STOPPED, stopped.call.said("session.thinking.append").last())
+        // Not a new request.
+        assertEquals(1, stopped.socket.submits.value.size)
+        stopped.voice.stopChat()
     }
 }
