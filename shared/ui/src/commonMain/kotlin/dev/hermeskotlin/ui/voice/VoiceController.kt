@@ -80,6 +80,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import dev.hermeskotlin.core.voice.VoiceLiveStatus
+import kotlin.time.Clock
 
 enum class VoicePhase { Off, Connecting, Listening, Transcribing, Thinking, Speaking }
 
@@ -104,6 +106,22 @@ data class VoiceChatState(
     val bargeIn: Boolean = false,
     val audioOutput: LiveAudioOutput? = null,
 )
+
+/** A gateway and profile, as [VoiceController.liveVoice] keeps what each said of its voice chat. */
+data class LiveVoiceKey(val gateway: GatewayUrl, val profile: String?)
+
+/** Whether a voice chat started there is a [live] call (an engine picked and available, and this device can make it), as of [at]. */
+data class KnownLiveVoice(val live: Boolean, val at: Long)
+
+/**
+ * Whether a voice chat can start now in a chat whose task may be running. The chained chat waits for the task to end,
+ * as before; a live call joins it ([LiveConversation]). [live]: what the gateway last said, null when not known, which
+ * keeps the chained chat's rule.
+ */
+internal fun voiceChatCanStart(running: Boolean, live: Boolean?): Boolean = !running || live == true
+
+/** How long what a gateway said of its voice chat is taken as it stands before it's asked again. */
+internal const val LIVE_VOICE_FRESH_MS = 5 * 60_000L
 
 data class DictationState(
     val recording: Boolean = false,
@@ -156,6 +174,8 @@ class VoiceController(
     private val readAloudKeepAlive: ReadAloudKeepAlive? = null,
     /** A live call's clock in milliseconds, for how long a task has run; tests pass their virtual one. */
     private val liveClock: (() -> Long)? = null,
+    /** The time now in epoch milliseconds: a running turn's start is read against it, and how old [liveVoice] is. */
+    private val wallClock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val liveCalls: LiveCalls? = null,
 ) {
     private val _chat = MutableStateFlow(VoiceChatState())
@@ -232,6 +252,43 @@ class VoiceController(
     /** The chained chat running, whose microphone Mute holds shut; null outside one. */
     private var chained: Job? = null
     private var chainedAudio: (() -> Unit)? = null
+
+    private val _liveVoice = MutableStateFlow<Map<LiveVoiceKey, KnownLiveVoice>>(emptyMap())
+
+    /**
+     * What each gateway and profile last said of its voice chat, from a call's own check or [checkLiveVoice]: whether a
+     * voice chat started there would be a live call, which can join a task still running. Not there: not known yet.
+     */
+    val liveVoice: StateFlow<Map<LiveVoiceKey, KnownLiveVoice>> = _liveVoice.asStateFlow()
+
+    private var liveVoiceCheck: Job? = null
+    private var liveVoiceChecking: LiveVoiceKey? = null
+
+    /**
+     * Asks [gateway] which voice chat [profile] has, unless that was asked lately or is being asked now, so the screen
+     * knows whether its voice chat can join a running task. A failed check keeps what was known.
+     */
+    fun checkLiveVoice(gateway: GatewayUrl, profile: String?) {
+        val key = LiveVoiceKey(gateway, profile)
+        val known = _liveVoice.value[key]
+        if (known != null && liveVoiceAge(known) < LIVE_VOICE_FRESH_MS) return
+        if (liveVoiceCheck?.isActive == true && liveVoiceChecking == key) return
+        // Another chat's check, still out, is no longer the one wanted.
+        liveVoiceCheck?.cancel()
+        liveVoiceChecking = key
+        liveVoiceCheck = scope.launch {
+            val status = audio.voiceLiveStatus(gateway, profile)
+            if (status is ApiResult.Success) knowLiveVoice(key, status.value)
+        }
+    }
+
+    private fun knowLiveVoice(key: LiveVoiceKey, status: VoiceLiveStatus) {
+        // Live only where this device can make the call: without, a voice chat here is the chained one.
+        val live = liveCalls != null && status.engine != null
+        _liveVoice.update { it + (key to KnownLiveVoice(live, wallClock())) }
+    }
+
+    private fun liveVoiceAge(known: KnownLiveVoice) = wallClock() - known.at
 
     /**
      * [pauseMs] is how long a quiet spell after speech has to last before it's sent. [opener]: a call the agent placed,
@@ -407,6 +464,7 @@ class VoiceController(
         val calls = liveCalls ?: return false
         val status = audio.voiceLiveStatus(gateway, profile)
         if (status !is ApiResult.Success) return false
+        knowLiveVoice(LiveVoiceKey(gateway, profile), status.value)
         return when (status.value.engine) {
             LiveEngines.GPT_LIVE -> startGptLive(calls, session, gateway, profile, opener, onConnectionResult)
             LiveEngines.ELEVENLABS_LIVE -> startRealtimeLive(calls, session, gateway, profile, opener, onConnectionResult)
@@ -424,7 +482,7 @@ class VoiceController(
     ): Boolean {
         val call = calls.create() ?: return false
         _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
-        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, clock = liveClock ?: monotonicClock())
+        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, clock = liveClock ?: monotonicClock(), wallClock = wallClock)
         return runLive(conversation) {
             call.connect { offer ->
                 when (val answer = audio.startVoiceLive(gateway, offer, conversation.history(), profile)) {
@@ -448,11 +506,21 @@ class VoiceController(
         // Its loop runs under this chat, and ends with the call.
         val call = RealtimeLiveSession(device, CoroutineScope(currentCoroutineContext()))
         _chat.value = VoiceChatState(VoicePhase.Connecting, live = true, audioOutput = call.audioOutput)
-        val conversation = LiveConversation(call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, handOff = true, clock = liveClock ?: monotonicClock())
+        // A call that comes on while Hermes is still at a task joins it: the greeting, as it stands, would say nothing
+        // is going on, so the voice gets it to say with a line that Hermes is still working (LiveConversation).
+        var heldGreeting: String? = null
+        val conversation = LiveConversation(
+            call, session, _chat, deviceLock, opener?.liveOpener(), onConnectionResult, handOff = true,
+            clock = liveClock ?: monotonicClock(), heldGreeting = { heldGreeting }, wallClock = wallClock,
+        )
         return runLive(conversation) {
             when (val grant = audio.startRealtimeLive(gateway, LiveEngines.ELEVENLABS_LIVE, conversation.history(), profile)) {
                 // A call the agent placed opens with why instead of the greeting.
-                is ApiResult.Success -> call.open(grant.value, greet = opener == null)
+                is ApiResult.Success -> {
+                    val greet = opener == null && !session.state.value.running
+                    if (opener == null && !greet) heldGreeting = grant.value.greeting.takeIf { it.isNotEmpty() }
+                    call.open(grant.value, greet = greet)
+                }
                 else -> error(liveFailure(grant))
             }
         }

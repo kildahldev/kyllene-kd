@@ -6,6 +6,7 @@ import dev.hermeskotlin.core.chat.ChatState
 import dev.hermeskotlin.core.chat.InputAnswers
 import dev.hermeskotlin.core.chat.InputRequest
 import dev.hermeskotlin.core.chat.SendOutcome
+import dev.hermeskotlin.core.chat.TurnOutcome
 import dev.hermeskotlin.core.chat.VoiceLiveTurn
 import dev.hermeskotlin.core.voice.LiveCall
 import dev.hermeskotlin.core.voice.DelegationPrompt
@@ -38,6 +39,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Clock
 import kotlin.time.TimeSource
 import dev.hermeskotlin.ui.resources.*
 import org.jetbrains.compose.resources.getString
@@ -67,6 +69,14 @@ internal class LiveConversation(
     private val handOff: Boolean = false,
     /** Milliseconds on a monotonic clock: how long a task has run, and the status notes' spacing. */
     private val clock: () -> Long = monotonicClock(),
+    /**
+     * Read once the voice is up: the greeting left out of the call's opening because a turn was running as it
+     * connected (see [VoiceController]); null when none was. The voice then greets with it itself, adding, when the
+     * call joins that turn, that Hermes is still at work.
+     */
+    private val heldGreeting: () -> String? = { null },
+    /** The time now in epoch milliseconds, against which a running turn's start ([ChatState.turnStartedAtMillis]) is read. */
+    private val wallClock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val transcript = ArrayList<LiveFragment>()
     private var eventSeq = 0
@@ -251,6 +261,21 @@ internal class LiveConversation(
                 speakAside(opener, instruction = true)
             }
         }
+        // A call that comes on while Hermes is still at a task in the chat (started mid-task, or called back after a
+        // hang-up or a drop) joins that task: nothing goes to Hermes, the voice is told what runs, and the rest of the
+        // turn is relayed as one this call asked for. Not a call the agent placed: the turn that rang is the caller,
+        // and the opener says why. Before the asker below, so a question already waiting comes after the note.
+        val joining = launch {
+            started.await()
+            val chat = session.state.value
+            val joined = opener == null && chat.running && delegation == null
+            if (joined) this@coroutineScope.join(chat)
+            // The greeting left out for the task: said by the voice with one line that Hermes is still at it, or, the
+            // task over by now, as it is.
+            heldGreeting()?.let { greeting ->
+                if (joined) speakAside(greetWhileWorking(greeting), instruction = true) else speakAside(greeting)
+            }
+        }
         // A question or an approval Hermes stops on goes to the voice to ask, once each; not before the voice is up,
         // which drops what comes earlier.
         // One at a time: the next waits until the last is answered. Looked at again now and then too, for an approval
@@ -267,6 +292,7 @@ internal class LiveConversation(
         try {
             ended.await()
         } finally {
+            joining.cancel()
             asker.cancel()
             poll.cancel()
             reader.cancel()
@@ -381,6 +407,41 @@ internal class LiveConversation(
     }
 
     /**
+     * Joins the turn [chat] is running, which no request of this call started: the call came on mid-task. Nothing goes
+     * to Hermes. The voice is told, as a quiet note, what the task is (the chat's last prompt, shortened), how long it
+     * has run and which model; then the turn is relayed as a delegated one is, with its status notes.
+     *
+     * What of its reply was written before the call came on isn't said: each reply's whole sentences so far count as
+     * said, and a sentence still being written is said from its start once it's whole. Should none of the answer be
+     * said by the turn's end, the voice says it's done and offers to read it, rather than reading a backlog unasked.
+     */
+    private fun CoroutineScope.join(chat: ChatState) {
+        val prompt = chat.messages.lastOrNull { it is ChatMessage.User && !it.queued } as? ChatMessage.User
+        val elapsed = chat.turnStartedAtMillis?.let { (wallClock() - it).coerceAtLeast(0) }
+        val askedKey = prompt?.key
+        val from = if (askedKey == null) -1 else chat.messages.indexOfFirst { it.key == askedKey }
+        val written = chat.messages.drop(from + 1).filterIsInstance<ChatMessage.Assistant>().map { reply ->
+            if (reply.streaming) reply.text.substring(0, speakableCut(reply.text)) else reply.text
+        }
+        val wroteAny = written.any { speakableText(it).isNotBlank() }
+        send(LiveCommands.thinking(nextId("think"), null, TaskStatusNotes.joined(prompt?.text, elapsed, chat.model, wroteAny)))
+        // Its own request, as a hand-over's turn is. A hand-off voice keeps the relayed lines of each turn apart by
+        // id; GPT-Live only knows the ids of its own delegations, so there it goes under none.
+        val id = if (handOff) nextId("joined") else null
+        delegationId = id
+        delegation = launch {
+            try {
+                relayTurn(id, askedKey, written, requestedAt = clock() - (elapsed ?: 0), startTold = true, joined = true)
+            } finally {
+                if (delegationId == id) {
+                    delegationId = null
+                    state.update { it.copy(working = null) }
+                }
+            }
+        }
+    }
+
+    /**
      * Feeds the voice the replies to the prompt [askedKey] as they stream, until its turn ends. [alreadySaid] is
      * what of each reply was there before, not to be said again.
      *
@@ -395,6 +456,8 @@ internal class LiveConversation(
         requestedAt: Long = clock(),
         /** The voice was already told this turn started (it goes on after an answer). */
         startTold: Boolean = false,
+        /** The call came on mid-turn ([join]): an answer none of which was said is offered at its end, not read out. */
+        joined: Boolean = false,
     ): Unit = coroutineScope {
         fun asked(chat: ChatState) = chat.messages.indexOfFirst { it.key == askedKey }.takeIf { it >= 0 }
             ?: chat.messages.indexOfLast { it is ChatMessage.User }
@@ -451,7 +514,12 @@ internal class LiveConversation(
                 }
                 if (!chat.running) {
                     reporter.cancel()
-                    send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.ended(chat, replies, spokeAny)))
+                    val last = replies.lastOrNull()
+                    // Joined mid-turn, and none of the answer was said: that it's done, offered, not read out unasked.
+                    val unread = joined && !spokeAny && last != null && last.outcome != TurnOutcome.Interrupted &&
+                        last.outcome != TurnOutcome.Error && speakableText(last.text).isNotBlank()
+                    send(LiveCommands.thinking(nextId("think"), id, if (unread) TaskStatusNotes.finishedUnread(speakableText(last!!.text)) else TaskStatusNotes.ended(chat, replies, spokeAny)))
+                    if (unread) aside(id, FINISHED_WHILE_JOINED, instruction = true)
                 }
                 !chat.running
             }
@@ -671,6 +739,14 @@ internal class LiveConversation(
         val APPROVAL_CUES = setOf("yes", "no", "approve", "allow", "deny")
         val NOT_A_WORD = Regex("[^\\p{L}]+")
         const val ALREADY_ANSWERED = "Hermes already has that answer."
+        /** A call that joined a turn whose answer, all written before or while it came on, wasn't read out. */
+        const val FINISHED_WHILE_JOINED = "Hermes just finished the request it was working on when the user came on " +
+            "the call. Tell them so in one short sentence, in your own words, and ask whether they want to hear the " +
+            "result. Don't read it out unless they say yes."
+
+        /** The greeting the voice was kept from opening with, as it joins a running task. */
+        fun greetWhileWorking(greeting: String) = "Greet the user briefly, as in: \"$greeting\". Then add, in one short " +
+            "sentence of your own, that Hermes is still working on their earlier request."
         const val WAITING_ELSEWHERE = "Hermes is waiting on an answer in the chat, so it can't take a new request until then."
         const val ASKING_INSTRUCTIONS = "When Hermes needs an answer from the user (an approval or a question), ask it in your own " +
             "words with every option it offers, then hand the user's reply over to Hermes as it is, without answering for them."

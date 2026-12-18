@@ -1125,4 +1125,68 @@ class LiveConversationTest {
         assertEquals(1, stopped.socket.submits.value.size)
         stopped.voice.stopChat()
     }
+
+    /**
+     * GPT-Live, called while a turn from the chat waits on an approval: the call joins it without asking Hermes
+     * anything, is told what runs, then puts the approval to the user as for one that comes up mid-call.
+     */
+    @Test
+    fun aCallJoiningATaskThatWaitsOnAnApprovalAsksForIt() = runTest {
+        val client = http("gpt-live", mutableListOf())
+        val socket = Socket()
+        val connection = GatewayConnection(AuthApi(client, PersistentCookiesStorage(InMemoryKeyValueStore())), { _, _ -> socket }, backgroundScope)
+        connection.start(gateway)
+        connection.state.first { it is ConnectionState.Connected }
+        val session = ChatSession(gateway, null, null, connection, SessionsApi(client), backgroundScope)
+        session.start()
+        assertTrue(session.send("Clean the build folder"))
+        socket.event("message.start")
+        session.state.first { it.running }
+        socket.push("""{"jsonrpc":"2.0","id":"srq-1","method":"approval","params":{"session_id":"rt9","command":"rm -rf build","description":"Delete the build folder","choices":["once","deny"]}}""")
+        session.state.first { it.inputRequests.isNotEmpty() }
+        val call = FakeCall()
+        val voice = VoiceController(AudioApi(client), NoRecorder, Silent, backgroundScope, backgroundScope) { call }
+
+        voice.startChat(session, gateway, null)
+        voice.chat.first { it.live && it.phase == VoicePhase.Listening }
+        call.receive("""{"type":"session.started","session":{"id":"live-1"}}""")
+        call.sent.first { sent -> sent.any { it["content"]?.jsonPrimitive?.contentOrNull?.contains("Delete the build folder") == true } }
+        val joined = call.said("session.thinking.append").first()
+        assertTrue(joined.contains("already working on an earlier request, \"Clean the build folder\""), joined)
+        // The note goes before the question.
+        val order = call.sent.value.map { it["content"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+        assertTrue(order.indexOfFirst { "came on the call" in it } < order.indexOfFirst { "Delete the build folder" in it }, order.toString())
+
+        call.receive("""{"type":"session.input_transcript.delta","delta":"Yes.","start_ms":2000,"end_ms":3000}""")
+        call.receive("""{"type":"session.delegation.created","delegation":{"id":"d1"}}""")
+        val answer = socket.answers.first { it.isNotEmpty() }.single()
+        assertEquals("once", answer["result"]!!.jsonObject["choice"]!!.jsonPrimitive.content)
+        // The one prompt is the chat's; the turn goes on.
+        assertEquals(1, socket.submits.value.size)
+        assertTrue(session.state.value.running)
+        socket.event("message.complete", """{"text":"Deleted the build folder.","status":"complete"}""")
+        call.sent.first { "Deleted the build folder." in call.said("session.commentary.append") }
+        voice.stopChat()
+    }
+
+    /** A call that comes on with no task running opens as it always did: no note about earlier work. */
+    @Test
+    fun aCallWithNoTaskRunningJoinsNothing() = runTest {
+        val client = http("gpt-live", mutableListOf())
+        val socket = Socket()
+        val connection = GatewayConnection(AuthApi(client, PersistentCookiesStorage(InMemoryKeyValueStore())), { _, _ -> socket }, backgroundScope)
+        connection.start(gateway)
+        connection.state.first { it is ConnectionState.Connected }
+        val session = ChatSession(gateway, null, null, connection, SessionsApi(client), backgroundScope)
+        session.start()
+        val call = FakeCall()
+        val voice = VoiceController(AudioApi(client), NoRecorder, Silent, backgroundScope, backgroundScope) { call }
+        voice.startChat(session, gateway, null)
+        voice.chat.first { it.live && it.phase == VoicePhase.Listening }
+        call.receive("""{"type":"session.started","session":{"id":"live-1"}}""")
+        kotlinx.coroutines.delay(2_000)
+        assertTrue(call.said("session.thinking.append").isEmpty(), call.said("session.thinking.append").toString())
+        assertTrue(socket.submits.value.isEmpty())
+        voice.stopChat()
+    }
 }
