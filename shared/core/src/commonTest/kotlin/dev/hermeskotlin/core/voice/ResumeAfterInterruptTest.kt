@@ -126,6 +126,19 @@ class ResumeAfterInterruptTest {
     }
 
     @Test
+    fun continueHeardAfterTheServersReplyStartedCutsThatReplyToo() {
+        val t = Turns()
+        t.cutInOnFirstOfThree()
+        t.turns.userSpeechStopped()
+        val auto = t.created()
+        assertEquals(Interruption.Resume, t.turns.userSaid("Keep going."))
+        assertEquals(1, t.cancels)
+        assertTrue(t.turns.suppressing(auto))
+        t.done(auto, "cancelled")
+        assertEquals(listOf("A.", "A."), t.said)
+    }
+
+    @Test
     fun aRealRequestIsAnsweredFirstAndAHandOffDropsTheRest() {
         val t = Turns()
         t.cutInOnFirstOfThree()

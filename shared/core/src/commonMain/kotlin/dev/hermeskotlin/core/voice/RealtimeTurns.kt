@@ -122,12 +122,8 @@ internal class ResponseTurns(
         slot = Slot.Active
         activeResponseId = responseId
         responseTranscript = StringBuilder()
-        if (!ours && continuing != null && responseId.isNotEmpty()) {
-            // Its reply to "continue", or to the tool call that asked for it: the answer itself is what goes on.
-            suppressed += responseId
-            while (suppressed.size > RELAYED_KEPT) suppressed.remove(suppressed.first())
-            cancel()
-        }
+        // Its reply to "continue", or to the tool call that asked for it: the answer itself is what goes on.
+        if (!ours && continuing != null) suppressServers()
         if (userTurn == UserTurn.Awaiting) {
             settleTimer?.invoke()
             settleTimer = null
@@ -344,8 +340,20 @@ internal class ResponseTurns(
         dropHeld()
         for (line in keep.lines.reversed()) speechQueue.addFirst(line)
         endContinuing()
-        if (continuing) this.continuing = schedule(CONTINUE_WINDOW_MS) { this.continuing = null }
+        if (continuing) {
+            this.continuing = schedule(CONTINUE_WINDOW_MS) { this.continuing = null }
+            // The server's reply to it already started (its words came in late): cut too.
+            if (slot == Slot.Active && activeLine == null) suppressServers()
+        }
         pump()
+    }
+
+    /** Cancels the response the server started by itself; what comes of it isn't played or shown. */
+    private fun suppressServers() {
+        if (activeResponseId.isEmpty() || activeResponseId in suppressed) return
+        suppressed += activeResponseId
+        while (suppressed.size > RELAYED_KEPT) suppressed.remove(suppressed.first())
+        cancel()
     }
 
     private fun endContinuing() {
