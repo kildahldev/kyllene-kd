@@ -161,6 +161,9 @@ object RealtimeCommands {
 
     fun responseCreate() = buildJsonObject { put("type", "response.create") }.toString()
 
+    /** Cancels the response running. */
+    fun responseCancel() = buildJsonObject { put("type", "response.cancel") }.toString()
+
     /** The answer to a tool call: it returns at once, Hermes works in the background. */
     fun toolOutput(callId: String, output: JsonObject) = buildJsonObject {
         put("type", "conversation.item.create")

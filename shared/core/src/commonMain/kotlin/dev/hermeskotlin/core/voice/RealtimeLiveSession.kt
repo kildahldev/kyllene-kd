@@ -98,6 +98,7 @@ class RealtimeLiveSession(
         say = { text -> RealtimeCommands.say(text).forEach(::sendWire) },
         create = { sendWire(RealtimeCommands.responseCreate()) },
         schedule = ::schedule,
+        cancel = { sendWire(RealtimeCommands.responseCancel()) },
     )
     private val toolCalls = CompletedToolCalls(::onToolCall)
     private var greeting = ""
@@ -111,7 +112,7 @@ class RealtimeLiveSession(
     private val captions = ExpressionTagFilter()
 
     /** Audio queued on the speaker so far, by item: where in the call's playback each starts, and how long it is. */
-    private class Spoken(val itemId: String, val contentIndex: Int, val startMs: Long, var durationMs: Long)
+    private class Spoken(val itemId: String, val contentIndex: Int, val responseId: String, val startMs: Long, var durationMs: Long)
 
     private val spoken = ArrayList<Spoken>()
     private var queuedMs = 0L
@@ -187,7 +188,7 @@ class RealtimeLiveSession(
     private fun carryOut(command: JsonObject) {
         val content = (command["content"] as? JsonPrimitive)?.contentOrNull.orEmpty().replace(WHITESPACE, " ").trim()
         when ((command["type"] as? JsonPrimitive)?.contentOrNull) {
-            "session.commentary.append" -> turns.speak(content, relayed = true)
+            "session.commentary.append" -> turns.speak(content, relayed = true, turn = (command["delegation_id"] as? JsonPrimitive)?.contentOrNull)
             "session.thinking.append" -> if (content.isNotEmpty()) note("[Task status] $content")
             "session.instructions.append" -> if (content.isNotEmpty()) note("[System] $content")
             LiveCommands.NUDGE -> if (content.isNotEmpty()) turns.requestResponse(ResponseTurns.Kind.Nudge) { note("[System] $content") }
@@ -210,13 +211,14 @@ class RealtimeLiveSession(
                 if (greeting.isNotEmpty()) turns.speak(greeting)
             }
             is RealtimeEvent.Audio -> onAudio(event)
-            is RealtimeEvent.AssistantTranscript -> {
+            is RealtimeEvent.AssistantTranscript -> if (!turns.suppressing(event.responseId)) {
                 turns.assistantTranscript(event.delta)
                 val shown = captions.take(event.itemId.orEmpty(), event.delta)
                 if (shown.isNotEmpty()) transcript("session.output_transcript.delta", shown, now(), now())
             }
             is RealtimeEvent.UserTranscript -> {
                 val text = event.text.trim()
+                turns.userSaid(text)
                 if (text.isNotEmpty()) transcript("session.input_transcript.delta", "$text ", userSpeechAt.takeIf { it > 0 } ?: now(), now())
             }
             RealtimeEvent.SpeechStarted -> onSpeechStarted()
@@ -225,13 +227,15 @@ class RealtimeLiveSession(
             is RealtimeEvent.ResponseDone -> {
                 // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
                 toolCalls.responseDone(event.responseId, event.status, event.calls)
-                turns.responseDone(event.responseId)
+                turns.responseDone(event.responseId, event.status)
             }
             is RealtimeEvent.ArgumentsDone -> toolCalls.argumentsDone(event.call, event.responseId)
             is RealtimeEvent.ItemDone -> toolCalls.itemDone(event.call)
             is RealtimeEvent.Failure -> when (event.code) {
                 // A response asked for while the server runs its own: refused, not a failure to show. The slot frees itself.
                 "conversation_already_has_active_response" -> Unit
+                // Cancelling the server's own reply to "continue" after it ended: nothing to show either.
+                "response_cancel_not_active" -> Unit
                 else -> emit(buildJsonObject {
                     put("type", "error")
                     putJsonObject("error") { put("message", event.message) }
@@ -243,7 +247,8 @@ class RealtimeLiveSession(
 
     @OptIn(ExperimentalEncodingApi::class)
     private fun onAudio(event: RealtimeEvent.Audio) {
-        if (event.itemId in cut) return
+        // The cut reply's rest, or the server's own reply while the answer goes on: not played.
+        if (event.itemId in cut || turns.suppressing()) return
         val pcm = runCatching { Base64.decode(event.base64) }.getOrNull() ?: return
         if (pcm.isEmpty()) return
         val ms = (pcm.size / BYTES_PER_MS).toLong()
@@ -253,7 +258,7 @@ class RealtimeLiveSession(
         if (last != null && last.itemId == event.itemId && last.startMs + last.durationMs == queuedMs) {
             last.durationMs += ms
         } else {
-            spoken += Spoken(event.itemId, event.contentIndex, queuedMs, ms)
+            spoken += Spoken(event.itemId, event.contentIndex, turns.activeResponse(), queuedMs, ms)
             if (spoken.size > SPOKEN_KEPT) spoken.removeAt(0)
         }
         queuedMs += ms
@@ -262,9 +267,10 @@ class RealtimeLiveSession(
 
     private fun onSpeechStarted() {
         userSpeechAt = now()
-        turns.userSpeechStarted()
-        // The server cuts its reply: the model keeps in its context only what the person heard of it.
         val played = call.playedMs()
+        // Hermes' sentence the person cut off, and those after it, wait on what they say (ResponseTurns).
+        turns.userSpeechStarted { responseId -> heard(responseId, played) }
+        // The server cuts its reply: the model keeps in its context only what the person heard of it.
         for (item in spoken) {
             if (item.itemId.isEmpty() || played >= item.startMs + item.durationMs) continue
             cut += item.itemId
@@ -276,10 +282,28 @@ class RealtimeLiveSession(
         queuedMs = call.playedMs()
     }
 
+    /** How much of response [responseId]'s audio had been played by [played]; null when none of it was queued. */
+    private fun heard(responseId: String, played: Long): ResponseTurns.Heard? {
+        val parts = spoken.filter { it.responseId == responseId && responseId.isNotEmpty() }.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            played <= parts.first().startMs -> ResponseTurns.Heard.None
+            played >= parts.last().startMs + parts.last().durationMs -> ResponseTurns.Heard.Whole
+            else -> ResponseTurns.Heard.Part
+        }
+    }
+
     private fun onToolCall(function: RealtimeFunctionCall) {
         val tool = HAND_OFF_TOOLS[function.name.orEmpty()]
         if (tool == null) {
             sendWire(RealtimeCommands.toolOutput(function.callId, buildJsonObject { put("error", "Unknown tool: ${function.name}") }))
+            return
+        }
+        // The person said "continue": the answer goes on as it was, not as a new request for Hermes.
+        if (tool.action != HandOff.Cancel && turns.continuing()) {
+            sendWire(RealtimeCommands.toolOutput(function.callId, buildJsonObject {
+                put("status", "continuing")
+                put("note", CONTINUING_NOTE)
+            }))
             return
         }
         val request = tool.argument?.let { (parseToolArguments(function.arguments)[it] as? JsonPrimitive)?.contentOrNull?.trim() }
@@ -298,7 +322,8 @@ class RealtimeLiveSession(
                 turns.dropRelayed()
                 activeDelegationId = null
             }
-            HandOff.Steer -> Unit
+            // The answer changes: what was held of it from before isn't said.
+            HandOff.Steer -> turns.steered()
         }
         emit(buildJsonObject {
             put("type", "session.delegation.created")
@@ -380,6 +405,7 @@ class RealtimeLiveSession(
         const val SPOKEN_KEPT = 8
         const val KEEP_ALIVE_MS = 45_000L
         const val KEEP_ALIVE_CHECK_MS = 5_000L
+        const val CONTINUING_NOTE = "Not handed to Hermes: the user asked to continue, and the rest of Hermes' answer is being said now. Say nothing about it."
         val WHITESPACE = Regex("""\s+""")
     }
 }
