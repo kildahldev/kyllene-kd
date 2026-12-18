@@ -328,6 +328,8 @@ import dev.hermeskotlin.ui.keysLabel
 import androidx.compose.foundation.layout.BoxWithConstraints
 import dev.hermeskotlin.ui.pet.rememberPetState
 import dev.hermeskotlin.ui.voice.DictationState
+import dev.hermeskotlin.ui.voice.LiveVoiceKey
+import dev.hermeskotlin.ui.voice.voiceChatCanStart
 import dev.hermeskotlin.ui.voice.ReadAloudState
 import dev.hermeskotlin.ui.voice.VoiceChatState
 import dev.hermeskotlin.ui.voice.VoicePanel
@@ -471,6 +473,12 @@ fun ChatScreen(
     }
     val attachments = viewModel.attachments.collectAsStateWithLifecycle().value
     val attachmentError = viewModel.attachmentError.collectAsStateWithLifecycle().value?.text()
+    // Whether this chat's voice chat would be a live call, as its gateway last said: only one can join a task still
+    // running. Asked while a task runs, at most every few minutes (VoiceController.checkLiveVoice), not per frame.
+    val voiceLive = viewModel.voice.liveVoice.collectAsStateWithLifecycle().value[LiveVoiceKey(target.gateway.gatewayUrl, target.profile)]?.live
+    LaunchedEffect(target.gateway.gatewayUrl, target.profile, connected, state.running) {
+        if (hasSpeechPlayback && connected && state.running) viewModel.voice.checkLiveVoice(target.gateway.gatewayUrl, target.profile)
+    }
     var modelsOpen by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
     var petsOpen by remember { mutableStateOf(false) }
@@ -662,6 +670,7 @@ fun ChatScreen(
         attachmentError = attachmentError,
         comments = viewModel.comments.collectAsStateWithLifecycle().value,
         voiceChat = viewModel.voice.chat.collectAsStateWithLifecycle().value,
+        voiceLive = voiceLive,
         dictation = viewModel.voice.dictation.collectAsStateWithLifecycle().value,
         readAloud = viewModel.voice.reading.collectAsStateWithLifecycle().value,
         suggestions = viewModel.suggestions.collectAsStateWithLifecycle().value,
@@ -841,6 +850,8 @@ internal fun ChatView(
     /** Comments on parts of the chat, waiting for the next send. */
     comments: List<PendingComment> = emptyList(),
     voiceChat: VoiceChatState,
+    /** Whether a voice chat started here is a live call, which can join a running task; null while not known. */
+    voiceLive: Boolean? = null,
     dictation: DictationState,
     /** The reply being read aloud, and why the last one couldn't be. */
     readAloud: ReadAloudState = ReadAloudState(),
@@ -1320,6 +1331,7 @@ internal fun ChatView(
                         attachments = attachments,
                         attachmentError = attachmentError,
                         voiceChat = voiceChat,
+                        voiceLive = voiceLive,
                         dictation = dictation,
                         readAloud = readAloud,
                         suggestions = suggestions,
@@ -1455,6 +1467,7 @@ private fun ColumnScope.Dock(
     attachments: List<OutgoingAttachment>,
     attachmentError: String?,
     voiceChat: VoiceChatState,
+    voiceLive: Boolean?,
     dictation: DictationState,
     readAloud: ReadAloudState,
     suggestions: List<SlashSuggestion>,
@@ -1649,6 +1662,7 @@ private fun ColumnScope.Dock(
                 connected = connected,
                 attachments = attachments,
                 dictation = dictation,
+                voiceLive = voiceLive,
                 comments = comments,
                 focusComment = focusComment,
                 onCommentFocused = onCommentFocused,
@@ -4268,6 +4282,8 @@ private fun Composer(
     connected: Boolean,
     attachments: List<OutgoingAttachment>,
     dictation: DictationState,
+    /** A voice chat here is a live call, which can join the running task; null while not known. */
+    voiceLive: Boolean?,
     comments: List<PendingComment>,
     focusComment: Long?,
     onCommentFocused: () -> Unit,
@@ -4396,8 +4412,11 @@ private fun Composer(
                             ModelPill(state, picker, onClick = onOpenModels, compact = segments)
                         }
                         if (showMic(dictation)) Snug { DictationButton(dictation, onClick = onDictate, enabled = connected) }
-                        // Voice chat waits for the task to end, so while one runs its place goes to the ways to send.
-                        if (hasSpeechPlayback && !state.running) Snug { VoiceChatButton(onClick = onVoiceChat, enabled = connected && !dictation.active) }
+                        // The chained voice chat waits for the task to end, so while one runs its place goes to the ways to
+                        // send. A live call joins the task: it stays, unless the ways to send need its room.
+                        if (hasSpeechPlayback && voiceChatCanStart(state.running, voiceLive) && !segments) {
+                            Snug { VoiceChatButton(onClick = onVoiceChat, enabled = connected && !dictation.active) }
+                        }
                         // Stop is on the live task card above; a message typed meanwhile is queued or steers the task.
                         if (state.running && hasText && !editing && !editingQueued) {
                             if (command) {
@@ -4432,6 +4451,7 @@ private fun Composer(
                     connected = connected,
                     dictation = dictation,
                     canAttach = attachments.size < OutgoingAttachment.MAX_COUNT,
+                    voiceLive = voiceLive,
                     onOpen = {
                         // Tapping the line means writing: open, and the field (laid out all along) takes focus.
                         fold.heldOpen = true
@@ -4513,6 +4533,7 @@ private fun FoldedComposer(
     connected: Boolean,
     dictation: DictationState,
     canAttach: Boolean,
+    voiceLive: Boolean?,
     onOpen: () -> Unit,
     onAttach: () -> Unit,
     onDictate: () -> Unit,
@@ -4540,8 +4561,9 @@ private fun FoldedComposer(
             }
         }
         if (showMic(dictation)) Snug { DictationButton(dictation, onClick = onDictate, enabled = connected) }
-        // Stop is on the live task card above, so this stays voice chat, which waits for the task to end.
-        if (hasSpeechPlayback) Snug { VoiceChatButton(onClick = onVoiceChat, enabled = connected && !dictation.active && !state.running) }
+        // Stop is on the live task card above, so this stays voice chat: the chained one waits for the task to end, a
+        // live call joins it.
+        if (hasSpeechPlayback) Snug { VoiceChatButton(onClick = onVoiceChat, enabled = connected && !dictation.active && voiceChatCanStart(state.running, voiceLive)) }
     }
 }
 

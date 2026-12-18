@@ -6,9 +6,12 @@ import dev.hermeskotlin.core.network.GatewayFailure
 import dev.hermeskotlin.ui.inbox.words
 import dev.hermeskotlin.ui.resources.*
 import dev.hermeskotlin.ui.voice.DictationState
+import dev.hermeskotlin.ui.voice.voiceChatCanStart
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** The small decisions [ChatScreen] makes: what the dictate button says, how the list follows, the link line. */
 class ChatScreenTest {
@@ -82,5 +85,18 @@ class ChatScreenTest {
 
     private companion object {
         const val HOST = "home.example.ts.net"
+    }
+
+    /**
+     * The voice chat button while a task runs: a live call can start and joins the task; the chained chat waits for it
+     * to end, as does a voice chat whose kind isn't known yet. Idle, it's there either way.
+     */
+    @Test
+    fun onlyALiveVoiceChatCanStartWhileATaskRuns() {
+        assertTrue(voiceChatCanStart(running = true, live = true))
+        assertFalse(voiceChatCanStart(running = true, live = false))
+        assertFalse(voiceChatCanStart(running = true, live = null))
+        assertTrue(voiceChatCanStart(running = false, live = null))
+        assertTrue(voiceChatCanStart(running = false, live = false))
     }
 }
