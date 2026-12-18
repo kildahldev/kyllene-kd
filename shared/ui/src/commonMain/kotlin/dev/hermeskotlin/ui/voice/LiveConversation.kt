@@ -412,23 +412,23 @@ internal class LiveConversation(
             if (!session.state.value.running) return@launch
             // GPT-Live drops its own spoken acknowledgement on any note: the first waits for it to start.
             if (!handOff) delay(GPT_LIVE_NOTE_HOLD_MS - (clock() - requestedAt))
-            var told: TaskProgress? = null
             if (!startTold) {
                 val chat = session.state.value
                 if (!chat.running) return@launch
                 send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.started(chat.model)))
-                // The start says Hermes is at it: that it's thinking, with nothing else new, would only repeat it.
-                told = NOTHING_YET
             }
+            // The start (or, after an answer, that Hermes carries on) says it's at it: that it's thinking, with nothing
+            // else new, would only repeat it.
+            var told = NOTHING_YET
             while (true) {
-                if (told != null) delay(STATUS_NOTE_MIN_INTERVAL_MS)
+                delay(STATUS_NOTE_MIN_INTERVAL_MS)
                 var progress = told
                 val chat = session.state.first { chat ->
                     progress = taskProgress(chat, replies(chat))
                     !chat.running || progress != told
                 }
                 if (!chat.running) return@launch
-                send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.working(progress!!, clock() - requestedAt)))
+                send(LiveCommands.thinking(nextId("think"), id, TaskStatusNotes.working(progress, clock() - requestedAt)))
                 told = progress
             }
         }
