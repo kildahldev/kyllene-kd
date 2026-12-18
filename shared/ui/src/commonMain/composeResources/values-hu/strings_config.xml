@@ -63,6 +63,9 @@
     <string name="config_label_voice_voice_chat_mode">Hangcsevegés módja</string>
     <string name="config_label_voice_gpt_live_voice">GPT-Live hang</string>
     <string name="config_label_voice_gpt_live_instructions">GPT-Live személyiség</string>
+    <string name="config_label_voice_elevenlabs_live_voice">ElevenLabs Live hang</string>
+    <string name="config_label_voice_elevenlabs_live_model">ElevenLabs Live modell</string>
+    <string name="config_label_voice_elevenlabs_live_instructions">ElevenLabs Live személyiség</string>
     <string name="config_label_voice_client_direct">Közvetlen hangkapcsolat</string>
     <string name="config_label_stt_enabled">Beszédből szöveg</string>
     <string name="config_label_stt_echo_transcripts">Átiratok visszaküldése</string>

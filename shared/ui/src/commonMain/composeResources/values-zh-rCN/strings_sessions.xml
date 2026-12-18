@@ -455,6 +455,10 @@
     <string name="sessions_config_model_note">新对话的默认值；对话中的模型选择器仍可更改该对话的模型。</string>
     <string name="sessions_config_search_options">在 %1$d 项中搜索</string>
     <string name="sessions_config_other">其他…</string>
+    <string name="sessions_config_loading_voices">正在加载你的 ElevenLabs 音色…</string>
+    <string name="sessions_config_play_sample">试听 %1$s</string>
+    <string name="sessions_config_stop_sample">停止试听</string>
+    <string name="sessions_config_sample_failed">无法播放试听</string>
     <string name="sessions_config_one_per_line">每行一个。</string>
     <string name="sessions_copy_key">复制键名</string>
     <string name="sessions_copy_value">复制值</string>

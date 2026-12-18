@@ -475,6 +475,10 @@
     <string name="sessions_config_model_note">Az új csevegések alapértéke; egy csevegés modellválasztója a sajátját még módosíthatja.</string>
     <string name="sessions_config_search_options">Keresés %1$d elemben</string>
     <string name="sessions_config_other">Egyéb…</string>
+    <string name="sessions_config_loading_voices">ElevenLabs-hangjaid betöltése…</string>
+    <string name="sessions_config_play_sample">%1$s hangminta lejátszása</string>
+    <string name="sessions_config_stop_sample">Hangminta leállítása</string>
+    <string name="sessions_config_sample_failed">A hangminta nem játszható le</string>
     <string name="sessions_config_one_per_line">Soronként egy.</string>
     <string name="sessions_copy_key">Kulcs másolása</string>
     <string name="sessions_copy_value">Érték másolása</string>

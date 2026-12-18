@@ -67,6 +67,9 @@
     <string name="config_label_voice_voice_chat_mode">Voice chat mode</string>
     <string name="config_label_voice_gpt_live_voice">GPT-Live voice</string>
     <string name="config_label_voice_gpt_live_instructions">GPT-Live persona</string>
+    <string name="config_label_voice_elevenlabs_live_voice">ElevenLabs Live voice</string>
+    <string name="config_label_voice_elevenlabs_live_model">ElevenLabs Live model</string>
+    <string name="config_label_voice_elevenlabs_live_instructions">ElevenLabs Live persona</string>
     <string name="config_label_voice_client_direct">Direct voice connection</string>
     <string name="config_label_stt_enabled">Speech to text</string>
     <string name="config_label_stt_echo_transcripts">Echo transcripts</string>

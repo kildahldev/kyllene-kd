@@ -475,6 +475,10 @@
     <string name="sessions_config_model_note">El predeterminado para chats nuevos; el selector de modelo de un chat aún puede cambiar el suyo.</string>
     <string name="sessions_config_search_options">Buscar en %1$d</string>
     <string name="sessions_config_other">Otro…</string>
+    <string name="sessions_config_loading_voices">Cargando tus voces de ElevenLabs…</string>
+    <string name="sessions_config_play_sample">Reproducir una muestra de %1$s</string>
+    <string name="sessions_config_stop_sample">Detener la muestra</string>
+    <string name="sessions_config_sample_failed">No se pudo reproducir la muestra</string>
     <string name="sessions_config_one_per_line">Uno por línea.</string>
     <string name="sessions_copy_key">Copiar clave</string>
     <string name="sessions_copy_value">Copiar valor</string>

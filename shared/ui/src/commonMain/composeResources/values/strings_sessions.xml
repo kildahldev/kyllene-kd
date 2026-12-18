@@ -490,6 +490,10 @@
     <string name="sessions_config_model_note">The default for new chats; a chat’s model picker can still change its own.</string>
     <string name="sessions_config_search_options">Search %1$d</string>
     <string name="sessions_config_other">Other…</string>
+    <string name="sessions_config_loading_voices">Loading your ElevenLabs voices…</string>
+    <string name="sessions_config_play_sample">Play a sample of %1$s</string>
+    <string name="sessions_config_stop_sample">Stop the sample</string>
+    <string name="sessions_config_sample_failed">Couldn’t play a sample</string>
     <string name="sessions_config_one_per_line">One per line.</string>
     <string name="sessions_copy_key">Copy key</string>
     <string name="sessions_copy_value">Copy value</string>

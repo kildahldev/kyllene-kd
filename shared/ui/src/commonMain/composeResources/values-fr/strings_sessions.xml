@@ -475,6 +475,10 @@
     <string name="sessions_config_model_note">La valeur par défaut des nouvelles conversations ; le sélecteur de modèle d’une conversation peut encore changer le sien.</string>
     <string name="sessions_config_search_options">Rechercher parmi %1$d</string>
     <string name="sessions_config_other">Autre…</string>
+    <string name="sessions_config_loading_voices">Chargement de vos voix ElevenLabs…</string>
+    <string name="sessions_config_play_sample">Écouter un extrait de %1$s</string>
+    <string name="sessions_config_stop_sample">Arrêter l’extrait</string>
+    <string name="sessions_config_sample_failed">Impossible de lire l’extrait</string>
     <string name="sessions_config_one_per_line">Un par ligne.</string>
     <string name="sessions_copy_key">Copier la clé</string>
     <string name="sessions_copy_value">Copier la valeur</string>

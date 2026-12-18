@@ -63,6 +63,9 @@
     <string name="config_label_voice_voice_chat_mode">Modo del chat de voz</string>
     <string name="config_label_voice_gpt_live_voice">Voz de GPT-Live</string>
     <string name="config_label_voice_gpt_live_instructions">Persona de GPT-Live</string>
+    <string name="config_label_voice_elevenlabs_live_voice">Voz de ElevenLabs Live</string>
+    <string name="config_label_voice_elevenlabs_live_model">Modelo de ElevenLabs Live</string>
+    <string name="config_label_voice_elevenlabs_live_instructions">Persona de ElevenLabs Live</string>
     <string name="config_label_voice_client_direct">Conexión de voz directa</string>
     <string name="config_label_stt_enabled">Voz a texto</string>
     <string name="config_label_stt_echo_transcripts">Devolver transcripciones</string>

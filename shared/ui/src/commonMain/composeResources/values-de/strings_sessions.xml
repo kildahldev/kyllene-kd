@@ -475,6 +475,10 @@
     <string name="sessions_config_model_note">Der Standard für neue Chats; die Modellauswahl eines Chats kann dessen eigenes noch ändern.</string>
     <string name="sessions_config_search_options">%1$d durchsuchen</string>
     <string name="sessions_config_other">Andere…</string>
+    <string name="sessions_config_loading_voices">Deine ElevenLabs-Stimmen werden geladen…</string>
+    <string name="sessions_config_play_sample">Hörprobe von %1$s abspielen</string>
+    <string name="sessions_config_stop_sample">Hörprobe stoppen</string>
+    <string name="sessions_config_sample_failed">Hörprobe konnte nicht abgespielt werden</string>
     <string name="sessions_config_one_per_line">Eins pro Zeile.</string>
     <string name="sessions_copy_key">Schlüssel kopieren</string>
     <string name="sessions_copy_value">Wert kopieren</string>

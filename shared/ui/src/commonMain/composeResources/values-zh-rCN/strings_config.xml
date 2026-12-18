@@ -62,6 +62,9 @@
     <string name="config_label_voice_voice_chat_mode">语音对话模式</string>
     <string name="config_label_voice_gpt_live_voice">GPT-Live 音色</string>
     <string name="config_label_voice_gpt_live_instructions">GPT-Live 人设</string>
+    <string name="config_label_voice_elevenlabs_live_voice">ElevenLabs Live 音色</string>
+    <string name="config_label_voice_elevenlabs_live_model">ElevenLabs Live 模型</string>
+    <string name="config_label_voice_elevenlabs_live_instructions">ElevenLabs Live 人设</string>
     <string name="config_label_voice_client_direct">直连语音</string>
     <string name="config_label_stt_enabled">语音转文字</string>
     <string name="config_label_stt_echo_transcripts">回显转写</string>
