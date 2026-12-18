@@ -24,7 +24,10 @@ import dev.hermeskotlin.core.voice.LinuxSpeechPlayer
 import dev.hermeskotlin.core.voice.WebRtcSpeaker
 import dev.hermeskotlin.core.voice.LinuxVoiceRecorder
 import dev.hermeskotlin.core.voice.WebRtcMicrophone
+import dev.hermeskotlin.core.voice.LiveCall
 import dev.hermeskotlin.core.voice.LiveCalls
+import dev.hermeskotlin.core.voice.LinuxRealtimeCall
+import dev.hermeskotlin.core.voice.RealtimeCall
 import dev.hermeskotlin.core.voice.LinuxLiveCall
 import dev.hermeskotlin.core.voice.WebRtcLivePeer
 import dev.hermeskotlin.core.voice.NoDeviceDictation
@@ -48,7 +51,7 @@ actual val platformModule: Module = module {
     // No app link to send the browser back to: its tab says it's done.
     single<LoopbackReceiver> { LoopbackHttpReceiver(returnUri = null) }
     single { WallpaperStore(FileBlobFile(File(appDataDir, "wallpaper.jpg")), get()) }
-    // Native recording and playback are Linux and Windows backends; live calls remain separate.
+    // Native recording and playback are Linux and Windows backends; live calls use the same ones.
     single<VoiceRecorder> {
         if (nativeDesktopAudio()) LinuxVoiceRecorder(::WebRtcMicrophone) else NoVoiceRecorder
     }
@@ -59,11 +62,16 @@ actual val platformModule: Module = module {
         else NoSpeechPlayer
     }
     single<DeviceDictation> { NoDeviceDictation }
-    single { LiveCalls {
-        if (nativeDesktopAudio()) {
-            LinuxLiveCall { events -> WebRtcLivePeer(events, realAudio = true) }
-        } else null
-    } }
+    single<LiveCalls> {
+        val native = nativeDesktopAudio()
+        object : LiveCalls {
+            override fun create(): LiveCall? =
+                if (native) LinuxLiveCall { events -> WebRtcLivePeer(events, realAudio = true) } else null
+
+            // An ElevenLabs call: its own socket to the vendor, and echo-cancelled audio as GPT-Live's has.
+            override fun createRealtime(): RealtimeCall? = if (native) LinuxRealtimeCall() else null
+        }
+    }
     single { offlineDatabase(appDataDir) }
     single<Sealer> { KeystoreSealer(get()) }
     single<BackupCipher> { AesGcmBackupCipher() }
