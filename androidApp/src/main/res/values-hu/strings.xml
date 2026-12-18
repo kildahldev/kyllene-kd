@@ -36,7 +36,6 @@
 
     <string name="notification_voice_title">Hangos csevegés</string>
     <string name="notification_voice_text">Beszélgetés a Hermesszel</string>
-    <string name="notification_voice_end">Befejezés</string>
     <string name="notification_read_aloud_title">Felolvasás</string>
     <string name="notification_read_aloud_text">Egy válasz felolvasása</string>
     <string name="notification_read_aloud_stop">Leállítás</string>

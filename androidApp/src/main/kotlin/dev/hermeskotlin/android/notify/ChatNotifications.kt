@@ -352,11 +352,13 @@ class ChatNotifications(
         .setContentTitle(str(R.string.notification_voice_title))
         .setContentText(str(R.string.notification_voice_text))
         .setCategory(NotificationCompat.CATEGORY_CALL)
+        // A call's notification, which Telecom looks for with a live call it has (LiveCallTelecom); it brings its
+        // own hang-up button, which is End.
+        .setStyle(NotificationCompat.CallStyle.forOngoingCall(Person.Builder().setName(str(R.string.notification_voice_title)).build(), end))
         .setOngoing(true)
         .setAutoCancel(false)
         .setSilent(true)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        .addAction(0, str(R.string.notification_voice_end), end)
         .build()
 
     /**
