@@ -120,4 +120,26 @@ class LiveTaskStatusTest {
             for (claim in listOf("steps done", "is done", "completed", "ready")) assertFalse(claim in note, "$claim in $note")
         }
     }
+
+    @Test
+    fun theNoteForACallThatJoinsARunningTaskSaysWhatHowLongAndWhichModel() {
+        assertEquals(
+            "Status (do not read out): the user came on the call while Hermes was already working on an earlier request, " +
+                "\"Back up the photos\"; it has run for 2 min 5 s, and the chat is set to the model test-model-7; nothing is finished yet.",
+            TaskStatusNotes.joined("Back up\n the photos", 125_000, "test-model-7"),
+        )
+        val unknown = TaskStatusNotes.joined(null, null, null, written = true)
+        assertTrue("one whose wording isn't known here" in unknown && "how long it has run isn't known" in unknown && "don't name one" in unknown, unknown)
+        assertTrue(unknown.endsWith("only what Hermes writes from now on will be handed to you to say."), unknown)
+        // A long prompt is cut at a word.
+        val long = TaskStatusNotes.joined("word ".repeat(60), 1_000, null)
+        assertTrue("word word…\";" in long, long)
+    }
+
+    @Test
+    fun anAnswerNotReadOutGoesInTheEndNoteToReadOnRequest() {
+        val note = TaskStatusNotes.finishedUnread("Offer A is cheapest.")
+        assertTrue(note.startsWith(TaskStatusNotes.LABEL) && note.endsWith("only to read if the user asks for it: Offer A is cheapest."), note)
+        assertTrue("(the rest is in the chat)" in TaskStatusNotes.finishedUnread("long ".repeat(400)))
+    }
 }
