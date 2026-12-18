@@ -43,7 +43,7 @@
     <string name="voice_error_call_on">Un appel est en cours.</string>
     <string name="voice_error_ended_elsewhere">Terminé pour un chat vocal lancé sur un autre écran.</string>
     <string name="voice_error_live_start">Impossible de lancer l’appel en direct.</string>
-    <string name="voice_error_live_vendor">GPT-Live n’a pas pu démarrer : %1$s</string>
+    <string name="voice_error_live_vendor">Impossible de lancer l’appel en direct : %1$s</string>
     <string name="voice_error_live_no_answer">GPT-Live n’a envoyé aucune réponse.</string>
     <string name="voice_error_live_ended">L’appel en direct est terminé.</string>
     <string name="voice_error_live_ended_because">L’appel en direct est terminé : %1$s</string>

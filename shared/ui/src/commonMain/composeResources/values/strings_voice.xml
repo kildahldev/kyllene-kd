@@ -48,7 +48,7 @@
     <string name="voice_error_call_on">A call is on.</string>
     <string name="voice_error_ended_elsewhere">Ended for a voice chat started on another screen.</string>
     <string name="voice_error_live_start">Couldn’t start the live call.</string>
-    <string name="voice_error_live_vendor">GPT-Live couldn’t start: %1$s</string>
+    <string name="voice_error_live_vendor">The live call couldn’t start: %1$s</string>
     <string name="voice_error_live_no_answer">GPT-Live sent no answer.</string>
     <string name="voice_error_live_ended">The live call ended.</string>
     <string name="voice_error_live_ended_because">The live call ended: %1$s</string>
