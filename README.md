@@ -2,7 +2,7 @@
 
 An opinionated fork of [Kyllene](https://github.com/Giton22/kyllene), the open-source Android and desktop app for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It adds ElevenLabs Realtime as a live voice and changes how a live call behaves. Everything else is upstream Kyllene; its README follows below.
 
-Based on Kyllene v0.22.0. MIT licensed, like upstream.
+Based on Kyllene v0.22.0. MIT licensed.
 
 ## What's different
 
@@ -14,12 +14,9 @@ Based on Kyllene v0.22.0. MIT licensed, like upstream.
 
 ## What it needs
 
-- A Hermes Agent gateway that has the `elevenlabs-live` voice engine, with `ELEVENLABS_API_KEY` set on the gateway and `voice.voice_chat_mode: elevenlabs-live` in its config. The key stays on the gateway; the app only receives a short-lived session token.
+- A Hermes Agent gateway that has the `elevenlabs-live` voice engine, with `ELEVENLABS_API_KEY` set on the gateway and `voice.voice_chat_mode: elevenlabs-live` in its config.
 - `voice.elevenlabs_live.model: eleven_realtime_v1_max` is recommended. In scripted test calls the Mini model rarely handed requests to Hermes.
 
-## Status
-
-A personal fork. The changes pass the project's unit tests, and the Android call has been used on one phone. The desktop call, the resume behaviour and the status notes have not been checked on real calls yet. Expect rough edges.
 
 ## Build
 
