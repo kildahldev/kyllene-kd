@@ -190,6 +190,123 @@ class RealtimeLiveSessionTest {
         assertEquals(LiveEvent.Closed("session_limit", null), parseLiveEvent(closed.toString()))
     }
 
+    /** Hermes' answer in three sentences, the first cut off half-heard by the person: returns the session at that point. */
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun cutInOnHermesAnswer(device: FakeDevice, call: RealtimeLiveSession) {
+        device.server.send("""{"type":"session.updated"}""")
+        call.events.next()
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"ask_hermes","call_id":"c1","arguments":"{\"request\": \"Book a table\"}"}}""")
+        assertDelegation(call.events.next())
+        call.send(LiveCommands.commentary("say_1", "c1", "The table is booked for seven."))
+        call.send(LiveCommands.commentary("say_2", "c1", "It's at Roma on Main Street."))
+        call.send(LiveCommands.commentary("say_3", "c1", "They hold it for fifteen minutes."))
+        device.sent.first { sent -> sent.any { it["type"]!!.jsonPrimitive.content == "response.create" } }
+        device.server.send("""{"type":"response.created","response":{"id":"r1"}}""")
+        device.server.send("""{"type":"response.output_audio.delta","response_id":"r1","item_id":"item_1","content_index":0,"delta":"${Base64.encode(ByteArray(96_000))}"}""")
+        withTimeout(5_000) { while (device.played < 96_000) kotlinx.coroutines.yield() }
+        device.heardMs = 500
+        device.server.send("""{"type":"input_audio_buffer.speech_started","item_id":"msg_2"}""")
+        device.sent.first { sent -> sent.any { it["type"]!!.jsonPrimitive.content == "conversation.item.truncate" } }
+        device.server.send("""{"type":"response.done","response":{"id":"r1","status":"cancelled","output":[]}}""")
+    }
+
+    private fun FakeDevice.said() = notes().filter { "word for word" in it }.map { it.substringAfter("then stop: ").removeSuffix("</system>") }
+
+    @Test
+    fun aCutInWithNoWordsResumesHermesAnswerFromTheCutSentence() = runTest {
+        val device = FakeDevice()
+        val call = RealtimeLiveSession(device, backgroundScope)
+        call.open(grant, greet = false)
+        cutInOnHermesAnswer(device, call)
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        // No words came in for it: the cut sentence again, from its start.
+        device.sent.first { device.said().size == 2 }
+        assertEquals(listOf("The table is booked for seven.", "The table is booked for seven."), device.said())
+        device.server.send("""{"type":"response.created","response":{"id":"r2"}}""")
+        device.server.send("""{"type":"response.done","response":{"id":"r2","status":"completed","output":[]}}""")
+        device.sent.first { device.said().size == 3 }
+        device.server.send("""{"type":"response.created","response":{"id":"r3"}}""")
+        device.server.send("""{"type":"response.done","response":{"id":"r3","status":"completed","output":[]}}""")
+        device.sent.first { device.said().size == 4 }
+        assertEquals(listOf("The table is booked for seven.", "The table is booked for seven.", "It's at Roma on Main Street.", "They hold it for fifteen minutes."), device.said())
+        call.close()
+    }
+
+    @Test
+    fun continueResumesTheAnswerAndIsNotHandedToHermes() = runTest {
+        val device = FakeDevice()
+        val call = RealtimeLiveSession(device, backgroundScope)
+        call.open(grant, greet = false)
+        cutInOnHermesAnswer(device, call)
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_2","transcript":"Continue."}""")
+        assertEquals("session.input_transcript.delta", call.events.next()["type"]!!.jsonPrimitive.content)
+        // The server answers "continue" itself, and hands it over: its reply is cancelled, the tool answered here.
+        device.server.send("""{"type":"response.created","response":{"id":"auto"}}""")
+        device.server.send("""{"type":"response.output_audio_transcript.delta","response_id":"auto","item_id":"i9","delta":"Sure, let me check."}""")
+        device.server.send("""{"type":"response.output_audio.delta","response_id":"auto","item_id":"i9","content_index":0,"delta":"${Base64.encode(ByteArray(4_800))}"}""")
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"ask_hermes","call_id":"c2","arguments":"{\"request\": \"Continue the booking details\"}"}}""")
+        device.server.send("""{"type":"response.done","response":{"id":"auto","status":"cancelled","output":[]}}""")
+        device.sent.first { device.said().size == 2 }
+        assertTrue("response.cancel" in device.types())
+        val output = device.sent.value.last { it["type"]!!.jsonPrimitive.content == "conversation.item.create" && it["item"]!!.jsonObject["type"]!!.jsonPrimitive.content == "function_call_output" }["item"]!!.jsonObject
+        assertEquals("c2", output["call_id"]!!.jsonPrimitive.content)
+        assertTrue("\"continuing\"" in output["output"]!!.jsonPrimitive.content)
+        assertEquals("The table is booked for seven.", device.said().last())
+        // Nothing of the server's own reply was played or shown, and no delegation came out: the next event is the
+        // person's next words.
+        assertEquals(96_000, device.played)
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_3","transcript":"Thanks"}""")
+        assertEquals("session.input_transcript.delta", call.events.next()["type"]!!.jsonPrimitive.content)
+        call.close()
+    }
+
+    @Test
+    fun aNewRequestDropsTheHeldAnswer() = runTest {
+        val device = FakeDevice()
+        val call = RealtimeLiveSession(device, backgroundScope)
+        call.open(grant, greet = false)
+        cutInOnHermesAnswer(device, call)
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_2","transcript":"Find me a taxi instead."}""")
+        call.events.next()
+        device.server.send("""{"type":"response.created","response":{"id":"auto"}}""")
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"ask_hermes","call_id":"c2","arguments":"{\"request\": \"Find a taxi\"}"}}""")
+        assertEquals(LiveEvent.Delegation("c2", HandOff.Ask, "Find a taxi"), assertDelegation(call.events.next()))
+        device.server.send("""{"type":"response.done","response":{"id":"auto","status":"completed","output":[]}}""")
+        assertTrue("response.cancel" !in device.types())
+        // The new request's answer is said; nothing of the old one.
+        call.send(LiveCommands.commentary("say_4", "c2", "A taxi is on its way."))
+        device.sent.first { device.said().size == 2 }
+        kotlinx.coroutines.delay(70_000)
+        assertEquals(listOf("The table is booked for seven.", "A taxi is on its way."), device.said())
+        call.close()
+    }
+
+    @Test
+    fun cancelHermesDropsTheHeldAnswerForGood() = runTest {
+        val device = FakeDevice()
+        val call = RealtimeLiveSession(device, backgroundScope)
+        call.open(grant, greet = false)
+        cutInOnHermesAnswer(device, call)
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_2","transcript":"Cancel the booking."}""")
+        call.events.next()
+        device.server.send("""{"type":"response.created","response":{"id":"auto"}}""")
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"cancel_hermes","call_id":"c2","arguments":"{}"}}""")
+        assertEquals(HandOff.Cancel, assertDelegation(call.events.next()).action)
+        device.server.send("""{"type":"response.done","response":{"id":"auto","status":"completed","output":[]}}""")
+        // A "continue" now has nothing to bring back.
+        device.server.send("""{"type":"input_audio_buffer.speech_started"}""")
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_3","transcript":"Continue."}""")
+        call.events.next()
+        kotlinx.coroutines.delay(70_000)
+        assertEquals(listOf("The table is booked for seven."), device.said())
+        assertTrue("response.cancel" !in device.types())
+        call.close()
+    }
+
     private fun assertDelegation(event: JsonObject): LiveEvent.Delegation =
         parseLiveEvent(event.toString()) as LiveEvent.Delegation
 }

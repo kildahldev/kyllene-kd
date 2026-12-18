@@ -108,6 +108,9 @@ class RealtimeConversationTest {
             server.close()
         }
 
+        /** What the voice was told to say word for word, in order. */
+        fun said() = notes().filter { "word for word" in it }.map { it.substringAfter("then stop: ").removeSuffix("</system>") }
+
         fun notes() = sent.value.filter { it["type"]?.jsonPrimitive?.contentOrNull == "conversation.item.create" && it["item"]!!.jsonObject["type"]!!.jsonPrimitive.content == "message" }
             .map { it["item"]!!.jsonObject["content"]!!.jsonArray.single().jsonObject["text"]!!.jsonPrimitive.content }
     }
@@ -238,6 +241,49 @@ class RealtimeConversationTest {
         // Not a new request, and the call goes on.
         assertEquals(1, socket.submits().size)
         assertFalse(device.closed)
+        voice.stopChat()
+    }
+
+    @Test
+    fun continueAfterACutInResumesHermesAnswerWithoutANewTurn() = runTest {
+        val client = http(elevenLabs, mutableListOf())
+        val socket = Socket()
+        val connection = GatewayConnection(AuthApi(client, PersistentCookiesStorage(InMemoryKeyValueStore())), { _, _ -> socket }, backgroundScope)
+        connection.start(gateway)
+        connection.state.first { it is ConnectionState.Connected }
+        val session = ChatSession(gateway, null, null, connection, SessionsApi(client), backgroundScope)
+        session.start()
+        val device = Device()
+        val voice = VoiceController(AudioApi(client), NoRecorder, Silent, backgroundScope, backgroundScope, liveCalls = Calls(device))
+        voice.startChat(session, gateway, "work")
+        voice.chat.first { it.live && it.phase == VoicePhase.Listening }
+        device.server.send("""{"type":"session.updated"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_1","transcript":"Book me a table at Roma."}""")
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"ask_hermes","call_id":"c1","arguments":"{\"request\": \"Table at Roma\"}"}}""")
+        socket.calls.first { socket.submits().isNotEmpty() }
+        socket.event("message.start")
+        socket.event("message.delta", """{"text":"The table is booked for seven. They hold it for fifteen minutes."}""")
+        socket.event("message.complete", """{"text":"The table is booked for seven. They hold it for fifteen minutes.","status":"complete"}""")
+        device.sent.first { device.said().isNotEmpty() }
+        val first = device.said().first()
+        assertTrue(first.startsWith("The table is booked for seven."), first)
+
+        // The person (or a sound) cuts in while it's said; the server cancels it.
+        device.server.send("""{"type":"response.created","response":{"id":"r1"}}""")
+        device.server.send("""{"type":"input_audio_buffer.speech_started"}""")
+        device.server.send("""{"type":"response.done","response":{"id":"r1","status":"cancelled","output":[]}}""")
+        device.server.send("""{"type":"input_audio_buffer.speech_stopped"}""")
+        device.server.send("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"msg_2","transcript":"Continue."}""")
+        // The voice answers "continue" by handing it over.
+        device.server.send("""{"type":"response.created","response":{"id":"auto"}}""")
+        device.server.send("""{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"ask_hermes","call_id":"c2","arguments":"{\"request\": \"Continue the table booking\"}"}}""")
+        device.server.send("""{"type":"response.done","response":{"id":"auto","status":"cancelled","output":[]}}""")
+        // The cut sentence again, from its start; no second Hermes turn.
+        device.sent.first { device.said().size >= 2 }
+        assertEquals(first, device.said()[1])
+        kotlinx.coroutines.delay(5_000)
+        assertEquals(1, socket.submits().size)
+        assertTrue(device.sent.value.any { it["type"]?.jsonPrimitive?.contentOrNull == "response.cancel" })
         voice.stopChat()
     }
 
