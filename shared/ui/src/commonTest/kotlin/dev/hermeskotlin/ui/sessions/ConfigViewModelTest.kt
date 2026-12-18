@@ -5,6 +5,10 @@ import dev.hermeskotlin.core.config.ConfigCatalog
 import dev.hermeskotlin.core.config.at
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.network.createHttpClient
+import dev.hermeskotlin.core.config.ConfigSummary
+import dev.hermeskotlin.core.config.summary
+import dev.hermeskotlin.core.voice.AudioApi
+import dev.hermeskotlin.core.voice.ElevenLabsVoice
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -55,6 +59,10 @@ class ConfigViewModelTest {
     /** Every read fails while true, as with no network. */
     private var offline = false
 
+    /** What the voices route answers, and the profiles it was asked for. */
+    private var voices: Pair<HttpStatusCode, String> = HttpStatusCode.OK to """{"available":false,"voices":[]}"""
+    private val voiceReads = mutableListOf<String?>()
+
     /** Each read of the values takes the config as it is when asked, then waits for the next gate, if any. */
     private val gates = ArrayDeque<CompletableDeferred<Unit>>()
 
@@ -73,6 +81,10 @@ class ConfigViewModelTest {
                 }
                 offline -> respond("""{"detail":"Gateway down"}""", HttpStatusCode.ServiceUnavailable, json)
                 request.url.encodedPath == "/api/config/schema" -> respond(schema, HttpStatusCode.OK, json)
+                request.url.encodedPath == "/api/audio/elevenlabs/voices" -> {
+                    voiceReads += request.url.parameters["profile"]
+                    respond(voices.second, voices.first, json)
+                }
                 request.url.encodedPath == "/api/config/raw" -> respond("""{"yaml":"approvals:\n  mode: manual\n","path":"/srv/.hermes/config.yaml"}""", HttpStatusCode.OK, json)
                 else -> {
                     val read = config
@@ -81,7 +93,8 @@ class ConfigViewModelTest {
                 }
             }
         }
-        return ConfigViewModel(ConfigApi(createHttpClient(MockEngine(engine)))).also { it.bind(gateway, "rin") }
+        val client = createHttpClient(MockEngine(engine))
+        return ConfigViewModel(ConfigApi(client), AudioApi(client)).also { it.bind(gateway, "rin") }
     }
 
     private fun ConfigViewModel.entry(key: String) = ConfigCatalog.entry(key, state.value.schema!!, state.value.values!!)!!
@@ -279,6 +292,54 @@ class ConfigViewModelTest {
         assertEquals("YAML must be a mapping", vm.state.value.yaml?.error)
         assertEquals("- a list", vm.yaml.text.toString())
         assertFalse(vm.state.value.yaml!!.saving)
+    }
+
+    @Test
+    fun theVoiceLibraryLoadsForTheLiveVoiceAndNamesItsId() = runTest(dispatcher) {
+        config = """{"voice":{"elevenlabs_live":{"voice":"JBFqnCBsd6RMkjVDRZzb"}}}"""
+        voices = HttpStatusCode.OK to """{"available":true,"voices":[{"voice_id":"JBFqnCBsd6RMkjVDRZzb","name":"George - Warm, Captivating Storyteller","label":"George - Warm, Captivating Storyteller (premade)"}]}"""
+        val vm = viewModel()
+        // The raw ID until the library is in.
+        assertEquals(ConfigSummary.Text("JBFqnCBsd6RMkjVDRZzb"), vm.entry(ConfigCatalog.ELEVENLABS_LIVE_VOICE).summary())
+
+        vm.loadVoices()
+
+        assertEquals(listOf<String?>("rin"), voiceReads)
+        assertEquals(listOf(ElevenLabsVoice("JBFqnCBsd6RMkjVDRZzb", "George - Warm, Captivating Storyteller", "premade")), vm.state.value.voices)
+        assertFalse(vm.state.value.voicesLoading)
+        val entry = ConfigCatalog.entry(ConfigCatalog.ELEVENLABS_LIVE_VOICE, vm.state.value.schema!!, vm.state.value.values!!, vm.state.value.voices)!!
+        assertEquals(ConfigSummary.Text("George - Warm, Captivating Storyteller"), entry.summary())
+    }
+
+    @Test
+    fun noLibraryLeavesTheBuiltInNamesWithoutAWord() = runTest(dispatcher) {
+        config = """{"voice":{"elevenlabs_live":{"voice":"brian"}}}"""
+        voices = HttpStatusCode.BadGateway to """{"detail":"Could not load ElevenLabs voices"}"""
+        val vm = viewModel()
+
+        vm.loadVoices()
+
+        assertEquals(1, voiceReads.size)
+        assertTrue(vm.state.value.voices.isEmpty())
+        assertFalse(vm.state.value.voicesLoading)
+        assertNull(vm.state.value.message)
+        assertNull(vm.state.value.error)
+        val choice = vm.entry(ConfigCatalog.ELEVENLABS_LIVE_VOICE).control as dev.hermeskotlin.core.config.ConfigControl.Choice
+        assertEquals(ConfigCatalog.ELEVENLABS_LIVE_NAMES, choice.options)
+        assertTrue(choice.other)
+    }
+
+    @Test
+    fun aLibraryThatFailsLaterKeepsTheOneLoaded() = runTest(dispatcher) {
+        voices = HttpStatusCode.OK to """{"available":true,"voices":[{"voice_id":"v1","name":"Liam"}]}"""
+        val vm = viewModel()
+        vm.loadVoices()
+        voices = HttpStatusCode.BadGateway to """{"detail":"Could not load ElevenLabs voices"}"""
+
+        vm.loadVoices()
+
+        assertEquals(listOf("v1"), vm.state.value.voices.map { it.id })
+        assertNull(vm.state.value.message)
     }
 
     @Test

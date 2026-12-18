@@ -18,6 +18,12 @@ import dev.hermeskotlin.core.config.without
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.core.network.ApiResult
 import dev.hermeskotlin.core.network.errorMessage
+import dev.hermeskotlin.core.voice.AudioApi
+import dev.hermeskotlin.core.voice.ElevenLabsVoice
+import dev.hermeskotlin.core.voice.LiveCalls
+import dev.hermeskotlin.core.voice.LiveVoicePreviewer
+import dev.hermeskotlin.core.voice.VoicePreview
+import dev.hermeskotlin.ui.voice.VoiceChats
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -63,13 +69,24 @@ data class ConfigUiState(
     val yaml: YamlState? = null,
     val message: Said? = null,
     val sessionExpired: Boolean = false,
+    /** The profile's ElevenLabs voice library, for the live voice's picker; empty until loaded, or when there's none. */
+    val voices: List<ElevenLabsVoice> = emptyList(),
+    val voicesLoading: Boolean = false,
+    /** The voice sample playing, or the one that couldn't be. */
+    val preview: VoicePreview? = null,
+    /** A voice chat or call is on somewhere: no sample then. */
+    val callOn: Boolean = false,
 )
 
 /**
  * Hermes's own settings for one profile. A change shows at once, is saved as a patch holding just that key,
  * and is put back with the reason if the gateway refuses it. The whole file can be edited as YAML too.
  */
-class ConfigViewModel(private val api: ConfigApi) : ViewModel(), ConfigActions {
+class ConfigViewModel(
+    private val api: ConfigApi,
+    private val audio: AudioApi? = null,
+    liveCalls: LiveCalls? = null,
+) : ViewModel(), ConfigActions {
 
     val query = TextFieldState()
     val yaml = TextFieldState()
@@ -86,6 +103,19 @@ class ConfigViewModel(private val api: ConfigApi) : ViewModel(), ConfigActions {
     /** Counts reloads of the values, so only the newest one's answer lands. */
     private var reloads = 0
 
+    /** Counts loads of the voice library, so only the newest one's answer lands. */
+    private var voiceLoads = 0
+
+    /** Samples of the live voices, one at a time and never during a call; a call starting ends one. */
+    private val previewer: LiveVoicePreviewer? = if (audio != null && liveCalls != null) {
+        LiveVoicePreviewer(audio, liveCalls, viewModelScope, busy = { VoiceChats.on }, track = { job -> VoiceChats.startedPreview(job, this) { stopPreview() } })
+    } else null
+
+    init {
+        previewer?.let { p -> viewModelScope.launch { p.state.collect { preview -> _state.update { it.copy(preview = preview) } } } }
+        viewModelScope.launch { VoiceChats.calls.collect { on -> _state.update { it.copy(callOn = on) } } }
+    }
+
     fun bind(gateway: SavedGateway, profile: String?) {
         if (this.gateway == gateway && this.profile == profile) {
             val state = _state.value
@@ -99,9 +129,11 @@ class ConfigViewModel(private val api: ConfigApi) : ViewModel(), ConfigActions {
         }
         this.gateway = gateway
         this.profile = profile
+        previewer?.stop()
         binding.cancel()
         binding = newBinding()
-        _state.value = ConfigUiState()
+        // Another profile's voice library isn't this one's; whether a call is on stays as it is.
+        _state.value = ConfigUiState(callOn = VoiceChats.on)
         query.clearText()
         refresh()
     }
@@ -267,6 +299,44 @@ class ConfigViewModel(private val api: ConfigApi) : ViewModel(), ConfigActions {
     }
 
     override fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    /**
+     * Loads the ElevenLabs voice library for the live voice's picker. Without one (no key, or the gateway can't reach
+     * ElevenLabs) the picker offers the built-in names and Other… alone, and says nothing of it.
+     */
+    override fun loadVoices() {
+        val url = gateway?.gatewayUrl ?: return
+        val audio = audio ?: return
+        if (_state.value.voicesLoading) return
+        val load = ++voiceLoads
+        _state.update { it.copy(voicesLoading = true) }
+        viewModelScope.launch(binding) {
+            val result = audio.elevenLabsVoices(url, profile)
+            if (load != voiceLoads) return@launch
+            _state.update { state ->
+                when (result) {
+                    is ApiResult.Success -> state.copy(voices = result.value.voices, voicesLoading = false)
+                    // A list loaded before stays: it was right a moment ago.
+                    else -> state.copy(voicesLoading = false)
+                }
+            }
+        }.invokeOnCompletion { if (load == voiceLoads) _state.update { it.copy(voicesLoading = false) } }
+    }
+
+    /** Plays a sample of the live voice [voice]; it costs connected time, so only ever on a tap. */
+    override fun preview(voice: String) {
+        val url = gateway?.gatewayUrl ?: return
+        previewer?.play(url, profile, voice)
+    }
+
+    override fun stopPreview() {
+        previewer?.stop()
+    }
+
+    override fun onCleared() {
+        previewer?.stop()
+        super.onCleared()
+    }
 
     /** Clears the expiry flag once a screen has acted on it; the view model outlives the screen. */
     fun consumeSessionExpired() = _state.update { it.copy(sessionExpired = false) }

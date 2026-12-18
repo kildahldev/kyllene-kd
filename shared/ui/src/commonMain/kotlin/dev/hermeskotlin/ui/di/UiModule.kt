@@ -46,7 +46,8 @@ val uiModule = module {
     viewModel { InboxViewModel(get(), get(), get(), get(), get(), get(), getOrNull<InboxNotices>() ?: NoInboxNotices) }
     viewModelOf(::CapabilitiesViewModel)
     viewModelOf(::SkillsHubViewModel)
-    viewModelOf(::ConfigViewModel)
+    // A voice sample plays on the call's own audio, where the platform has it.
+    viewModel { ConfigViewModel(get(), get(), getOrNull()) }
     viewModelOf(::PluginsViewModel)
     viewModelOf(::InsightsViewModel)
     // Spelled out: past 22 parameters viewModelOf has no overload, and the last two are optional.

@@ -61,6 +61,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1397,11 +1398,23 @@ private object Readings {
  * speak for another. All on the main thread, as the voice chat is.
  */
 internal object VoiceChats {
-    private class Chat(val job: Job, val owner: Any, val stop: () -> Unit)
+    /** A chat, or a voice sample ([preview]): a chat starting ends a sample and waits for its devices as for a chat's. */
+    private class Chat(val job: Job, val owner: Any, val stop: () -> Unit, val preview: Boolean = false) {
+        val call: Boolean get() = !preview && !job.isCancelled && !job.isCompleted
+    }
 
     private val running = MutableStateFlow(emptyList<Chat>())
 
     fun started(job: Job, owner: Any, stop: () -> Unit) = running.update { it + Chat(job, owner, stop) }
+
+    /** A voice sample [owner] plays until [job] ends; [stop] ends it. It isn't a chat: [on] doesn't count it. */
+    fun startedPreview(job: Job, owner: Any, stop: () -> Unit) {
+        running.update { it + Chat(job, owner, stop, preview = true) }
+        job.invokeOnCompletion { ended(job) }
+    }
+
+    /** [on], as it changes: a voice sample can't start while it's true. */
+    val calls: Flow<Boolean> = running.map { chats -> chats.any { it.call } }.distinctUntilChanged()
 
     fun ended(job: Job) = running.update { chats -> chats.filterNot { it.job === job } }
 
@@ -1426,7 +1439,7 @@ internal object VoiceChats {
      * A chat is on somewhere, starting or running. One winding down isn't, so one slow or stuck in ending holds nothing
      * up for good.
      */
-    val on: Boolean get() = running.value.any { !it.job.isCancelled && !it.job.isCompleted }
+    val on: Boolean get() = running.value.any { it.call }
 
     /**
      * Ends every chat [owner] doesn't run ([stop]) and quiets the other screens' dictation and Read aloud ([quietWith]),

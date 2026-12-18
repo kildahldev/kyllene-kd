@@ -97,6 +97,9 @@ import com.composables.icons.lucide.ListTree
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageCircle
 import com.composables.icons.lucide.PenLine
+import com.composables.icons.lucide.Play
+import com.composables.icons.lucide.Square
+import dev.hermeskotlin.designsystem.components.MinTouchTarget
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.ShieldCheck
@@ -112,6 +115,10 @@ import dev.hermeskotlin.core.config.ConfigSummary
 import dev.hermeskotlin.core.config.editText
 import dev.hermeskotlin.core.config.parseConfigInput
 import dev.hermeskotlin.core.config.summary
+import dev.hermeskotlin.core.voice.VoicePreview
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.hermeskotlin.core.gateway.SavedGateway
 import dev.hermeskotlin.designsystem.accentText
 import dev.hermeskotlin.designsystem.body
@@ -198,6 +205,10 @@ internal fun ConfigPage(
     }
     // Back steps out of a section or the file before it leaves the page.
     PlatformBackHandler(enabled = visible && state.view != ConfigPlace.Overview) { viewModel.back() }
+    // A voice sample is paid connected time: it ends with the page, and when the app goes out of sight.
+    DisposableEffect(viewModel) { onDispose { viewModel.stopPreview() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.stopPreview() }
+    LaunchedEffect(visible) { if (!visible) viewModel.stopPreview() }
     ConfigView(state, viewModel.query, viewModel.yaml, viewModel, onBack = onBack, title = title, note = note)
 }
 
@@ -213,6 +224,14 @@ interface ConfigActions {
     fun discardYaml()
     fun keepEditing()
     fun dismissMessage()
+
+    /** Loads the ElevenLabs voice library for the live voice's picker. */
+    fun loadVoices() = Unit
+
+    /** Plays a sample of live voice [voice]; only ever on a tap. */
+    fun preview(voice: String) = Unit
+
+    fun stopPreview() = Unit
 }
 
 /** The Config page's layout, apart from its view model, so previews can draw it from sample data. */
@@ -232,7 +251,11 @@ internal fun ConfigView(
     val onEntry: (ConfigEntry) -> Unit = { entry ->
         when (entry.control) {
             ConfigControl.Toggle -> actions.set(entry, JsonPrimitive(!entry.isOn))
-            is ConfigControl.Choice -> picking = entry
+            is ConfigControl.Choice -> {
+                // The library is read each time the picker opens: voices come and go on the ElevenLabs side.
+                if (entry.key == ConfigCatalog.ELEVENLABS_LIVE_VOICE) actions.loadVoices()
+                picking = entry
+            }
             else -> editing = entry
         }
     }
@@ -267,7 +290,7 @@ internal fun ConfigView(
                             Button(stringResource(Res.string.sessions_try_again), onClick = actions::refresh, variant = ButtonVariant.Secondary, leadingIcon = Lucide.RefreshCw)
                         }
                         schema == null || values == null -> ListSkeleton()
-                        view is ConfigPlace.Section -> SectionSettings(view.section, schema, values, state.saving, onEntry)
+                        view is ConfigPlace.Section -> SectionSettings(view.section, schema, values, state.voices, state.saving, onEntry)
                         view == ConfigPlace.AllSettings -> Categories(schema) { actions.open(ConfigPlace.Section(it)) }
                         else -> Overview(state, query, actions, onEntry)
                     }
@@ -278,13 +301,32 @@ internal fun ConfigView(
         state.message?.let { MessageBanner(it.text(), onDismiss = actions::dismissMessage, modifier = Modifier.padding(bottom = PageFoot)) }
     }
 
-    ChoiceSheet(picking, onDismiss = { picking = null }, onPick = { entry, value ->
-        picking = null
-        actions.set(entry, (entry.control as? ConfigControl.Choice)?.valueOf(value) ?: JsonPrimitive(value))
-    }, onOther = { entry ->
-        picking = null
-        editing = entry
-    })
+    // Built again as the voice library comes in, so the open picker lists it.
+    val picked = picking?.let { open ->
+        val schema = state.schema
+        val values = state.values
+        if (schema != null && values != null) ConfigCatalog.entry(open.key, schema, values, state.voices) ?: open else open
+    }
+    val voicePicker = picked?.key == ConfigCatalog.ELEVENLABS_LIVE_VOICE
+    ChoiceSheet(
+        picked,
+        onDismiss = {
+            picking = null
+            actions.stopPreview()
+        },
+        onPick = { entry, value ->
+            picking = null
+            actions.stopPreview()
+            actions.set(entry, (entry.control as? ConfigControl.Choice)?.valueOf(value) ?: JsonPrimitive(value))
+        },
+        onOther = { entry ->
+            picking = null
+            actions.stopPreview()
+            editing = entry
+        },
+        loading = voicePicker && state.voicesLoading,
+        samples = if (voicePicker) VoiceSamples(state.preview, enabled = !state.callOn, play = actions::preview, stop = actions::stopPreview) else null,
+    )
     }
     EditDialog(editing, onDismiss = { editing = null }, onSave = { entry, value ->
         editing = null
@@ -326,7 +368,7 @@ private fun Overview(
     val values = state.values ?: return
     val typed = query.text.toString()
     val shown = shownLabels()
-    val results = remember(typed, schema, values, shown) { ConfigCatalog.search(typed, schema, values, shown) }
+    val results = remember(typed, schema, values, shown, state.voices) { ConfigCatalog.search(typed, schema, values, shown, state.voices) }
     val sections = remember(schema, values) { ConfigCatalog.sections.map { it to ConfigCatalog.entries(it, schema, values).size }.filter { it.second > 0 } }
     PageList {
         if (withSearch) item(key = "search") {
@@ -375,8 +417,15 @@ private fun Overview(
 
 /** A section's settings, a category's in a card per parent. */
 @Composable
-private fun SectionSettings(section: ConfigSection, schema: ConfigSchema, values: JsonObject, saving: Set<String>, onEntry: (ConfigEntry) -> Unit) {
-    val entries = remember(section, schema, values) { ConfigCatalog.entries(section, schema, values) }
+private fun SectionSettings(
+    section: ConfigSection,
+    schema: ConfigSchema,
+    values: JsonObject,
+    voices: List<dev.hermeskotlin.core.voice.ElevenLabsVoice>,
+    saving: Set<String>,
+    onEntry: (ConfigEntry) -> Unit,
+) {
+    val entries = remember(section, schema, values, voices) { ConfigCatalog.entries(section, schema, values, voices) }
     PageList {
         when {
             entries.isEmpty() -> item(key = "none") { ListNotice(stringResource(Res.string.sessions_config_none_here)) }
@@ -483,9 +532,9 @@ private fun TwoPaneConfig(
                 val opened = category
                 when {
                     typed.isNotBlank() -> Overview(state, query, actions, onEntry, withSearch = false)
-                    allSettings && opened != null -> SectionSettings(opened, schema, values, state.saving, onEntry)
+                    allSettings && opened != null -> SectionSettings(opened, schema, values, state.voices, state.saving, onEntry)
                     allSettings -> Categories(schema) { category = it }
-                    section != null -> SectionSettings(section, schema, values, state.saving, onEntry)
+                    section != null -> SectionSettings(section, schema, values, state.voices, state.saving, onEntry)
                 }
             }
         }
@@ -706,12 +755,24 @@ private fun EntryRow(entry: ConfigEntry, saving: Boolean, showKey: Boolean, onCl
 /** Where each setting's row sits in the window, by key, so a desktop's picker opens by the row it's for. */
 internal val LocalEntryBounds = staticCompositionLocalOf<MutableMap<String, Rect>?> { null }
 
+/** The live voice picker's samples: the one playing or failed, and what plays and stops one. */
+internal class VoiceSamples(val preview: VoicePreview?, val enabled: Boolean, val play: (String) -> Unit, val stop: () -> Unit)
+
 /**
  * A choice's options in a sheet, the current one ticked; a long list gets a search, a free one an "Other…" row.
- * On the desktop it opens as a popover by the setting's row.
+ * On the desktop it opens as a popover by the setting's row. An option with a name of its own (a library voice) shows
+ * it, with a few words under it; [samples] gives each a button that plays a sample of it, and [loading] says more
+ * options are on their way.
  */
 @Composable
-internal fun ChoiceSheet(entry: ConfigEntry?, onDismiss: () -> Unit, onPick: (ConfigEntry, String) -> Unit, onOther: (ConfigEntry) -> Unit) {
+internal fun ChoiceSheet(
+    entry: ConfigEntry?,
+    onDismiss: () -> Unit,
+    onPick: (ConfigEntry, String) -> Unit,
+    onOther: (ConfigEntry) -> Unit,
+    loading: Boolean = false,
+    samples: VoiceSamples? = null,
+) {
     // Kept while the sheet slides away, so it doesn't empty mid-animation.
     var shown by remember { mutableStateOf(entry) }
     if (entry != null) shown = entry
@@ -738,11 +799,29 @@ internal fun ChoiceSheet(entry: ConfigEntry?, onDismiss: () -> Unit, onPick: (Co
             )
         }
         val typed = search.text.toString().trim()
-        val options = remember(control, typed) { control.options.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) } }
+        val options = remember(control, typed) {
+            control.options.filter { typed.isEmpty() || it.contains(typed, ignoreCase = true) || control.nameOf(it).contains(typed, ignoreCase = true) }
+        }
         ScrollbarBox { listState ->
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = listState) {
+                if (loading) item(key = "loading") { LoadingRow(stringResource(Res.string.sessions_config_loading_voices)) }
                 items(options, key = { "o-$it" }) { option ->
-                    OptionRow(if (option.isEmpty()) stringResource(Res.string.config_not_set) else option, selected = option == current, mono = option.isNotEmpty()) { onPick(e, option) }
+                    val named = control.names[option]
+                    val sample = samples?.preview?.takeIf { it.voice == option }
+                    OptionRow(
+                        when {
+                            option.isEmpty() -> stringResource(Res.string.config_not_set)
+                            named != null -> named.name
+                            else -> option
+                        },
+                        selected = option == current,
+                        mono = option.isNotEmpty() && named == null,
+                        detail = if (sample?.failed == true) stringResource(Res.string.sessions_config_sample_failed) else named?.detail,
+                        failed = sample?.failed == true,
+                        trailing = if (samples != null && option.isNotEmpty()) {
+                            { SampleButton(named?.name ?: option, sample, samples.enabled, onPlay = { samples.play(option) }, onStop = samples.stop) }
+                        } else null,
+                    ) { onPick(e, option) }
                 }
                 if (control.other) {
                     item(key = "other") { OptionRow(stringResource(Res.string.sessions_config_other), selected = false, mono = false) { onOther(e) } }
@@ -753,24 +832,78 @@ internal fun ChoiceSheet(entry: ConfigEntry?, onDismiss: () -> Unit, onPick: (Co
 }
 
 @Composable
-private fun OptionRow(option: String, selected: Boolean, mono: Boolean, onClick: () -> Unit) {
+private fun OptionRow(
+    option: String,
+    selected: Boolean,
+    mono: Boolean,
+    detail: String? = null,
+    failed: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = if (isDesktop) 36.dp else 48.dp)
             .handCursor()
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = if (isDesktop) 7.dp else 10.dp),
+            // A sample button brings its own room to the right.
+            .padding(start = 20.dp, end = if (trailing != null) 4.dp else 20.dp, top = if (trailing != null) 0.dp else if (isDesktop) 7.dp else 10.dp, bottom = if (trailing != null) 0.dp else if (isDesktop) 7.dp else 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            option,
-            style = if (mono) Theme[typography][code].copy(fontSize = 13.5.sp) else Theme[typography][body],
-            color = if (selected) Theme[colors][accentText] else Theme[colors][text],
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f).padding(vertical = if (trailing != null) 6.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                option,
+                style = if (mono) Theme[typography][code].copy(fontSize = 13.5.sp) else Theme[typography][body],
+                color = if (selected) Theme[colors][accentText] else Theme[colors][text],
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = Theme[typography][bodySmall],
+                    color = if (failed) Theme[colors][danger] else Theme[colors][textTertiary],
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (selected) UnstyledIcon(Lucide.Check, contentDescription = null, tint = Theme[colors][accentText], modifier = Modifier.size(16.dp))
+        trailing?.invoke()
+    }
+}
+
+/** A row that says more options are on their way. */
+@Composable
+private fun LoadingRow(text: String) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = if (isDesktop) 36.dp else 48.dp).padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spinner(Modifier.size(14.dp))
+        Text(text, style = Theme[typography][bodySmall], color = Theme[colors][textTertiary])
+    }
+}
+
+/**
+ * Plays a sample of the voice [name], or stops the one playing: a spinner while it connects. Off while a call is on.
+ * Only a tap plays one: each costs connected time.
+ */
+@Composable
+private fun SampleButton(name: String, sample: VoicePreview?, enabled: Boolean, onPlay: () -> Unit, onStop: () -> Unit) {
+    val running = sample != null && !sample.failed
+    when {
+        running && !sample.playing -> Box(
+            Modifier.size(MinTouchTarget).clip(RoundedCornerShape(Theme[radii][radiusSmall])).handCursor()
+                .clickable(role = Role.Button, onClickLabel = stringResource(Res.string.sessions_config_stop_sample), onClick = onStop)
+                .semantics { contentDescription = name },
+            contentAlignment = Alignment.Center,
+        ) { Spinner(Modifier.size(16.dp)) }
+        running -> IconButton(Lucide.Square, contentDescription = stringResource(Res.string.sessions_config_stop_sample), onClick = onStop, tint = Theme[colors][accentText], iconSize = 16.dp)
+        else -> IconButton(Lucide.Play, contentDescription = stringResource(Res.string.sessions_config_play_sample, name), onClick = onPlay, enabled = enabled, iconSize = 16.dp)
     }
 }
 
