@@ -22,7 +22,7 @@ Based on Kyllene v0.22.0. MIT licensed.
 
 ## Build
 
-As upstream (see [Development](#development)). `./gradlew :androidApp:assembleFullDev` builds "Kyllene Dev", which installs beside the upstream app.
+As upstream (see [Development](#development)). `./gradlew :androidApp:assembleFullDev` builds "Kyllene KD", which installs beside the upstream app.
 
 ---
 
