@@ -11,6 +11,8 @@ Based on Kyllene v0.22.0. MIT licensed.
 - **An interrupted answer is kept.** When the voice is cut off by noise, echo or a short interjection, the rest of Hermes' answer is held and resumes by itself, or when you say "continue". A new request, or "stop", drops it.
 - **The voice knows what Hermes is doing.** Silent status notes tell it which model the chat uses, whether Hermes is thinking or running a tool, how long the task has run, and when it finished, failed or was stopped, so "how is it going?" gets a true answer.
 - **Pick and preview the voice.** Config › Voice lists the voices in your ElevenLabs library, each with a short spoken sample, plus the model and persona settings.
+- **Rejoin a running task.** A live call can be started while Hermes is still working in the chat. It joins the task in progress and submits nothing by itself.
+- **Calls a car treats as phone calls.** On Android the live call registers with the system as a self-managed call, so a car or headset on Bluetooth uses its hands-free call audio and its hang-up button.
 
 ## What it needs
 
