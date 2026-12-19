@@ -71,7 +71,7 @@ class ConfigViewModelTest {
     private var voices: Pair<HttpStatusCode, String> = HttpStatusCode.OK to """{"available":false,"voices":[]}"""
     private val voiceReads = mutableListOf<String?>()
 
-    /** Each read of the values takes the config as it is when asked, then waits for the next gate, if any. */
+    /** A read of the values or YAML waits for the next gate, if any. */
     private val gates = ArrayDeque<CompletableDeferred<Unit>>()
 
     /** A gateway answering the schema and config, with [put] deciding what a save gets. */
@@ -93,7 +93,10 @@ class ConfigViewModelTest {
                     voiceReads += request.url.parameters["profile"]
                     respond(voices.second, voices.first, json)
                 }
-                request.url.encodedPath == "/api/config/raw" -> respond("""{"yaml":"approvals:\n  mode: manual\n","path":"/srv/.hermes/config.yaml"}""", HttpStatusCode.OK, json)
+                request.url.encodedPath == "/api/config/raw" -> {
+                    gates.removeFirstOrNull()?.await()
+                    respond("""{"yaml":"approvals:\n  mode: manual\n","path":"/srv/.hermes/config.yaml"}""", HttpStatusCode.OK, json)
+                }
                 else -> {
                     val read = config
                     gates.removeFirstOrNull()?.await()
@@ -242,6 +245,23 @@ class ConfigViewModelTest {
         vm.open(ConfigPlace.Section(ConfigCatalog.sections.first { it.id == "safety" }))
         assertTrue(vm.back())
         assertEquals(ConfigPlace.Overview, vm.state.value.view)
+    }
+
+    @Test
+    fun aLateReadCannotEraseEditsAfterReopeningYaml() = runTest(dispatcher) {
+        val vm = viewModel()
+        val first = CompletableDeferred<Unit>()
+        gates.addLast(first)
+        vm.open(ConfigPlace.Yaml)
+        assertTrue(vm.state.value.yaml!!.loading)
+        vm.back()
+        vm.open(ConfigPlace.Yaml)
+        assertFalse(vm.state.value.yaml!!.loading)
+        vm.yaml.edit { append("# keep this") }
+        first.complete(Unit)
+        assertTrue(vm.yaml.text.endsWith("# keep this"))
+        vm.back()
+        assertTrue(vm.state.value.confirmDiscard)
     }
 
     @Test

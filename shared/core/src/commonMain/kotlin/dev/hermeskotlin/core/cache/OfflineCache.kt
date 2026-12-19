@@ -1,5 +1,6 @@
 package dev.hermeskotlin.core.cache
 
+import dev.hermeskotlin.core.chat.ToolTiming
 import dev.hermeskotlin.core.chat.fromFirstTurn
 import dev.hermeskotlin.core.gateway.GatewayUrl
 import dev.hermeskotlin.core.sessions.SessionListFilter
@@ -10,17 +11,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** A chat list as last read from the gateway; [savedAt] in epoch ms. */
 data class SavedList(val sessions: List<SessionSummary>, val savedAt: Long)
+
+/** Accepted by session.steer, but not yet seen in history. For display only. */
+@Serializable
+data class SavedSteer(val text: String, val afterRow: Long)
 
 /** A chat's newest rows as last read from the gateway; [savedAt] in epoch ms. */
 data class SavedTranscript(
     val rows: List<SessionMessage>,
     val rowsSessionId: String?,
     val savedAt: Long,
+    val toolTimings: Map<String, ToolTiming> = emptyMap(),
+    val steers: List<SavedSteer> = emptyList(),
 )
 
 /**
@@ -54,11 +65,24 @@ class OfflineCache(
 
     suspend fun savedTranscript(gateway: GatewayUrl, profile: String?, sessionId: String): SavedTranscript? = quietly {
         val transcript = dao.transcript(gateway.value, profile.key, sessionId) ?: return@quietly null
-        val rows = dao.messages(gateway.value, profile.key, sessionId).map {
-            open(it.row, SessionMessage.serializer()) ?: return@quietly null
+        val timings = mutableMapOf<String, ToolTiming>()
+        var steers = emptyList<SavedSteer>()
+        val rows = dao.messages(gateway.value, profile.key, sessionId).mapNotNull {
+            if (it.position == STEERS) {
+                steers = open(it.row, ListSerializer(SavedSteer.serializer())).orEmpty()
+                return@mapNotNull null
+            }
+            val cached = open(it.row, JsonObject.serializer()) ?: return@quietly null
+            val row = json.decodeFromJsonElement(SessionMessage.serializer(), cached)
+            val callId = row.toolCallId?.takeIf { row.role == "tool" }
+            if (callId != null) cached[TOOL_TIMING]?.let { value ->
+                runCatching { json.decodeFromJsonElement(ToolTiming.serializer(), value) }.getOrNull()
+                    ?.let { timing -> timings[callId] = timing }
+            }
+            row
         }
-        if (rows.isEmpty()) return@quietly null
-        SavedTranscript(rows, transcript.rowsSessionId, transcript.savedAt)
+        if (rows.isEmpty() && steers.isEmpty()) return@quietly null
+        SavedTranscript(rows, transcript.rowsSessionId, transcript.savedAt, timings, steers)
     }
 
     /**
@@ -71,29 +95,44 @@ class OfflineCache(
         sessionId: String,
         rows: List<SessionMessage>,
         rowsSessionId: String?,
+        toolTimings: Map<String, ToolTiming> = emptyMap(),
+        steers: List<SavedSteer> = emptyList(),
+        steersOnly: Boolean = false,
     ) = quietly {
         val newest = transcriptWindow(rows)
         val sealed = newest.map { row ->
-            seal(row, SessionMessage.serializer()).takeIf { it.size <= MAX_ROW_BYTES }
+            val timing = row.toolCallId?.takeIf { row.role == "tool" }?.let(toolTimings::get)
+            suspend fun sealRow(message: SessionMessage): ByteArray {
+                if (timing == null) return seal(message, SessionMessage.serializer())
+                // Extra fields in the sealed row are ignored by older Kyllene versions.
+                val fields = json.encodeToJsonElement(SessionMessage.serializer(), message) as JsonObject
+                val withTiming = JsonObject(fields + (TOOL_TIMING to json.encodeToJsonElement(ToolTiming.serializer(), timing)))
+                return seal<JsonElement>(withTiming, JsonElement.serializer())
+            }
+            sealRow(row).takeIf { it.size <= MAX_ROW_BYTES }
                 // Too big to read back (a huge tool output): kept without its text, which says so.
-                ?: seal(row.copy(
+                ?: sealRow(row.copy(
                     content = JsonPrimitive(TOO_BIG_NOTE), displayContent = null, reasoning = null,
                     displayReasoning = null, displayCommentary = null,
-                ), SessionMessage.serializer())
+                ))
         }
         // Still too big (huge tool-call arguments): only the turns after it are kept.
         val tooBig = sealed.indexOfLast { it.size > MAX_ROW_BYTES }
         val kept = if (tooBig < 0) newest else newest.drop(tooBig + 1).fromFirstTurn()
-        if (kept.isEmpty()) return@quietly dao.forgetTranscript(gateway.value, profile.key, sessionId)
+        val pending = if (steers.isEmpty()) null else {
+            seal(steers, ListSerializer(SavedSteer.serializer())).takeIf { it.size <= MAX_ROW_BYTES }
+        }
+        if (kept.isEmpty() && pending == null) return@quietly dao.forgetTranscript(gateway.value, profile.key, sessionId)
         val transcript = SavedTranscriptRow(
             gateway = gateway.value,
             profile = profile.key,
             sessionId = sessionId,
             rowsSessionId = rowsSessionId,
-            savedAt = now(),
+            savedAt = if (steersOnly) dao.transcript(gateway.value, profile.key, sessionId)?.savedAt ?: now() else now(),
         )
         val saved = sealed.takeLast(kept.size).mapIndexed { index, row -> SavedMessageRow(gateway.value, profile.key, sessionId, index, row) }
-        dao.replaceTranscript(transcript, saved)
+        val extra = pending?.let { SavedMessageRow(gateway.value, profile.key, sessionId, STEERS, it) }
+        dao.replaceTranscript(transcript, saved + listOfNotNull(extra))
         dao.transcriptsBeyond(MAX_TRANSCRIPTS).forEach { dao.forgetTranscript(it.gateway, it.profile, it.sessionId) }
     }
 
@@ -143,6 +182,10 @@ class OfflineCache(
 
         /** What a row too big to keep shows instead of its text. */
         const val TOO_BIG_NOTE = "(Too long to keep on this device. Hermes has the full text.)"
+
+        // A separate sealed entry outside the gateway row positions, even before the first row arrives.
+        private const val STEERS = -1
+        private const val TOOL_TIMING = "_kyllene_tool_timing"
 
         private val json = Json { ignoreUnknownKeys = true }
     }

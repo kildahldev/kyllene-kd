@@ -99,6 +99,7 @@ class ConfigViewModel(
 
     /** Parent of every call for the bound gateway and profile; cancelled on a switch so a late answer can't land in the next profile's page. */
     private var binding: Job = newBinding()
+    private var yamlLoad: Job? = null
 
     /** Counts reloads of the values, so only the newest one's answer lands. */
     private var reloads = 0
@@ -193,6 +194,7 @@ class ConfigViewModel(
 
     private fun leave(): Boolean {
         val view = _state.value.view
+        if (view == ConfigPlace.Yaml) yamlLoad?.cancel()
         val up = when {
             view is ConfigPlace.Section && view.section.category != null -> ConfigPlace.AllSettings
             view == ConfigPlace.Overview -> return false
@@ -256,7 +258,7 @@ class ConfigViewModel(
     private fun loadYaml() {
         val url = gateway?.gatewayUrl ?: return
         _state.update { it.copy(yaml = YamlState()) }
-        viewModelScope.launch(binding) {
+        yamlLoad = viewModelScope.launch(binding) {
             val result = api.raw(url, profile)
             if (result is ApiResult.Success) {
                 // Opens at the top, where a reader begins.
